@@ -1172,10 +1172,16 @@ window.__ModuleLoader__.load({
       const menuRef = useRef(null)
       const noticeTimerRef = useRef(null)
       const mountedRef = useRef(true)
+      const anchorPendingRef = useRef(false)
+      const anchorKeyRef = useRef('')
 
       const flatModels = useMemo(() => flattenCatalog(catalog.groups), [catalog.groups])
       const messages = thread.messages
       const lastMessage = messages.length ? messages[messages.length - 1] : null
+      let latestUserIndex = -1
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') { latestUserIndex = i; break }
+      }
       const parentThread = thread.parentThreadId ? threads.find(t => t.id === thread.parentThreadId) || null : null
 
       function showNotice(text) {
@@ -1194,10 +1200,27 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      // Streaming keeps the newest user question at the top of the transcript
+      // when the answer grows past the viewport; the view never follows the
+      // bottom of the streaming answer. Stop pinning as soon as the user
+      // scrolls manually.
       useEffect(() => {
         const el = messagesRef.current
-        if (el) el.scrollTop = el.scrollHeight
-      }, [thread.id, messages.length, lastMessage ? (lastMessage.text || '').length : 0])
+        if (!el) return
+        const key = String(thread.id) + ':' + String(latestUserIndex)
+        if (anchorKeyRef.current !== key) {
+          anchorKeyRef.current = key
+          anchorPendingRef.current = latestUserIndex >= 0
+        }
+        if (!anchorPendingRef.current) return
+        const node = el.querySelector('[data-fu-role="user"][data-fu-msg="' + String(latestUserIndex) + '"]')
+        if (!node) return
+        const top = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 8
+        const max = Math.max(0, el.scrollHeight - el.clientHeight)
+        const target = Math.max(0, Math.min(top, max))
+        if (Math.abs(el.scrollTop - target) > 1) el.scrollTop = target
+        if (target >= top - 1) anchorPendingRef.current = false
+      }, [thread.id, latestUserIndex, messages.length, lastMessage ? (lastMessage.text || '').length : 0])
 
       useEffect(() => {
         if (!menu) return undefined
@@ -1302,6 +1325,32 @@ window.__ModuleLoader__.load({
         submit()
       }
 
+      function onThreadKeyDown(event) {
+        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+        const key = event.key
+        if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'PageDown' && key !== 'PageUp') return
+        const target = event.target
+        const tag = target && target.tagName ? String(target.tagName) : ''
+        if (tag === 'SELECT' || tag === 'INPUT' || (target && target.isContentEditable)) return
+        if (tag === 'TEXTAREA') {
+          // Arrows in an empty composer scroll the transcript; once the user is
+          // typing or selecting inside the composer, keep normal caret behavior.
+          if (target.value !== '' || target.selectionStart !== target.selectionEnd) return
+        }
+        const box = messagesRef.current
+        if (!box) return
+        const max = Math.max(0, box.scrollHeight - box.clientHeight)
+        if (max <= 0) return
+        anchorPendingRef.current = false
+        const step = key === 'PageDown' || key === 'PageUp'
+          ? Math.max(48, box.clientHeight * 0.85)
+          : 52
+        const dir = key === 'ArrowDown' || key === 'PageDown' ? 1 : -1
+        const before = box.scrollTop
+        box.scrollTop = Math.max(0, Math.min(max, before + dir * step))
+        if (box.scrollTop !== before) event.preventDefault()
+      }
+
       function followQuote(parentThreadId, rawText, inFloat) {
         const child = createThread(sessionId, { quote: rawText, parentThreadId })
         if (!child) return
@@ -1343,7 +1392,12 @@ window.__ModuleLoader__.load({
         const statusLabel = streaming
           ? TXT.streaming
           : message.status === 'stopped' ? TXT.stopped : ''
-        return h('div', { key: String(message.createdAt || 0) + ':' + String(index), 'data-fu-msg': String(index), style: S.msg },
+        return h('div', {
+          key: String(message.createdAt || 0) + ':' + String(index),
+          'data-fu-msg': String(index),
+          'data-fu-role': isAssistant ? 'assistant' : 'user',
+          style: S.msg,
+        },
           h('div', { style: S.msgRole }, isAssistant ? TXT.assistant : TXT.you),
           isAssistant && MarkdownText
             ? h('div', { style: S.msgAssistantMd }, h(MarkdownText, { text, streaming, labels: MD_LABELS }))
@@ -1434,7 +1488,11 @@ window.__ModuleLoader__.load({
         )
       })() : null
 
-      const threadNode = h('div', { style: S.threadWrap, 'data-dsh-followup-thread': thread.id },
+      const threadNode = h('div', {
+        style: S.threadWrap,
+        'data-dsh-followup-thread': thread.id,
+        onKeyDown: onThreadKeyDown,
+      },
         h('div', { style: S.threadHead },
           parentThread
             ? h('div', { style: { marginBottom: 4 } },
@@ -1445,7 +1503,15 @@ window.__ModuleLoader__.load({
             h('div', { style: S.quoteText }, thread.quote || '—'),
           ),
         ),
-        h('div', { ref: messagesRef, style: S.messages },
+        h('div', {
+          ref: messagesRef,
+          style: { ...S.messages, outline: 'none' },
+          tabIndex: 0,
+          'data-dsh-followup-messages': '',
+          onWheel: () => { anchorPendingRef.current = false },
+          onTouchMove: () => { anchorPendingRef.current = false },
+          onPointerDown: () => { anchorPendingRef.current = false },
+        },
           messages.length > 0
             ? messageNodes
             : h('div', { style: S.hint }, TXT.newHint),
