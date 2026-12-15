@@ -72,6 +72,9 @@ window.__ModuleLoader__.load({
           stop: '停止',
           retry: '重试',
           mdFootnotes: '脚注',
+          dragGhostBody: '拖到空白区域松开，创建浮窗',
+          dragGhostBadge: '浮窗',
+          dragHint: '拖动到空白处可创建浮窗',
           inputPlaceholder: '继续追问…（Enter 发送，Shift+Enter 换行）',
           streaming: '生成中…',
           stopped: '已停止',
@@ -116,6 +119,9 @@ window.__ModuleLoader__.load({
           stop: 'Stop',
           retry: 'Retry',
           mdFootnotes: 'Footnotes',
+          dragGhostBody: 'Drop on an empty area to create a floating window',
+          dragGhostBadge: 'Float',
+          dragHint: 'Drag to an empty area to create a floating window',
           inputPlaceholder: 'Ask a follow-up… (Enter to send, Shift+Enter for a newline)',
           streaming: 'Generating…',
           stopped: 'Stopped',
@@ -1645,6 +1651,123 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Native dockkit tab dragging only fades the dragged tab (opacity .5) and creates no
+    // drag image. When OUR tab leaves every dockkit surface, show a small window-shaped
+    // ghost under the pointer so the user can tell a floating window is about to be made.
+    // This only observes; it never cancels or stops native pointer events.
+    function installTabDragFeedback() {
+      if (typeof document === 'undefined' || typeof window === 'undefined') return () => {}
+      let ghost = null
+      const removeGhost = () => {
+        if (ghost !== null) {
+          try { ghost.remove() } catch { /* ignore */ }
+          ghost = null
+        }
+      }
+      const placeGhost = (clientX, clientY) => {
+        if (ghost === null) return
+        const width = 280
+        const height = 92
+        const x = Math.max(8, Math.min(clientX + 16, window.innerWidth - width - 8))
+        const y = Math.max(8, Math.min(clientY + 16, window.innerHeight - height - 8))
+        ghost.style.left = x + 'px'
+        ghost.style.top = y + 'px'
+      }
+      const makeGhost = () => {
+        if (ghost !== null) return
+        const card = document.createElement('div')
+        card.setAttribute('data-dsh-followup-drag-ghost', '')
+        card.setAttribute('aria-hidden', 'true')
+        Object.assign(card.style, {
+          position: 'fixed', left: '0px', top: '0px', width: '280px', boxSizing: 'border-box',
+          padding: '9px 12px 10px', display: 'flex', flexDirection: 'column', gap: '4px',
+          borderRadius: '12px', border: '1px solid var(--dsw-alias-brand-primary, #7aa7ff)',
+          background: 'var(--dsw-alias-bg-overlay, ' + C.bg + ')',
+          color: 'var(--dsw-alias-label-primary, ' + C.text + ')',
+          boxShadow: '0 16px 44px rgba(0,0,0,0.35)',
+          fontFamily: 'inherit', fontSize: '12px', lineHeight: '1.4',
+          pointerEvents: 'none', zIndex: String(FLOAT_Z_BASE + 999999),
+          transform: 'rotate(-0.6deg)',
+        })
+        const head = document.createElement('div')
+        Object.assign(head.style, { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' })
+        const title = document.createElement('span')
+        title.textContent = '❐ ' + TXT.tabTitle
+        Object.assign(title.style, { fontWeight: '600', fontSize: '13px' })
+        const chip = document.createElement('span')
+        chip.textContent = TXT.dragGhostBadge
+        Object.assign(chip.style, {
+          padding: '1px 8px', borderRadius: '999px', fontSize: '11px',
+          background: 'var(--dsw-alias-brand-primary, ' + C.primary + ')',
+          color: 'var(--dsw-alias-label-primary-foreground, ' + C.onPrimary + ')',
+        })
+        head.appendChild(title)
+        head.appendChild(chip)
+        const body = document.createElement('div')
+        body.textContent = TXT.dragGhostBody
+        Object.assign(body.style, {
+          color: 'var(--dsw-alias-label-secondary, ' + C.sub + ')',
+          borderTop: '1px dashed var(--dsw-alias-border-l2, ' + C.border2 + ')',
+          paddingTop: '4px',
+        })
+        card.appendChild(head)
+        card.appendChild(body)
+        ghost = card
+        ;(document.body || document.documentElement).appendChild(card)
+      }
+      const insideAnyDockSurface = (clientX, clientY) => {
+        const surfaces = document.querySelectorAll('[data-dockkit-surface]')
+        for (const surface of surfaces) {
+          const rect = surface.getBoundingClientRect()
+          if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) return true
+        }
+        return false
+      }
+      const onPointerDown = (event) => {
+        if (event.button !== 0 || typeof event.pointerId !== 'number') return
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const tab = target.closest('[data-dockkit-tab]')
+        if (tab === null || tab.querySelector('[data-dsh-followup-tab-title]') === null) return
+        const pointerId = event.pointerId
+        const startX = event.clientX
+        const startY = event.clientY
+        let started = false
+        const onPointerMove = (moveEvent) => {
+          if (moveEvent.pointerId !== pointerId) return
+          if (!started) {
+            const dx = moveEvent.clientX - startX
+            const dy = moveEvent.clientY - startY
+            if (dx * dx + dy * dy < 36) return
+            started = true
+          }
+          if (insideAnyDockSurface(moveEvent.clientX, moveEvent.clientY)) {
+            removeGhost()
+            return
+          }
+          makeGhost()
+          placeGhost(moveEvent.clientX, moveEvent.clientY)
+        }
+        const finish = (finishEvent) => {
+          if (finishEvent !== undefined && finishEvent.pointerId !== pointerId) return
+          window.removeEventListener('pointermove', onPointerMove, true)
+          window.removeEventListener('pointerup', finish, true)
+          window.removeEventListener('pointercancel', finish, true)
+          window.removeEventListener('blur', finish, true)
+          removeGhost()
+        }
+        window.addEventListener('pointermove', onPointerMove, true)
+        window.addEventListener('pointerup', finish, true)
+        window.addEventListener('pointercancel', finish, true)
+        window.addEventListener('blur', finish, true)
+      }
+      window.addEventListener('pointerdown', onPointerDown, true)
+      return () => {
+        window.removeEventListener('pointerdown', onPointerDown, true)
+        removeGhost()
+      }
+    }
+
     function FloatsOverlay() {
       const windows = useFloats()
       const catalog = useCatalog()
@@ -1972,8 +2095,14 @@ window.__ModuleLoader__.load({
         }
 
         function TabTitle() {
-          return h('span', { style: { whiteSpace: 'nowrap' } }, TXT.tabTitle)
+          return h('span', {
+            style: { whiteSpace: 'nowrap' },
+            title: TXT.dragHint,
+            'data-dsh-followup-tab-title': '',
+          }, TXT.tabTitle)
         }
+
+        c.effect(() => installTabDragFeedback(), 'dsh-followup: sidebar tab drag feedback')
 
         c.effect(() => installStorageSync(), 'dsh-followup: cross-tab storage sync')
 
