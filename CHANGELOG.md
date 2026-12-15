@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.2] — 2026-12-15
+
+### Fixed
+
+- Clicking 「追问」 in the main chat now always reveals a follow-up: the open targets the selecting Session explicitly, retries while the sidebar service/Session store is still settling, expands a collapsed right column, focuses the 「追问」 tab in the mounted Session, and falls back to a floating window if the sidebar still cannot show it.
+- Clicking, dragging or focusing any floating window reliably raises it above every other floating window: a native document capture listener (pointerdown/mousedown/focusin) raises the clicked window immediately, `focusFloat` now handles windows that share the top stacking value, and windows render in ascending z order. This also fixes nested windows that appeared stuck below newer ones.
+
 ## [0.2.1] — 2026-12-15
 
 ### Added
