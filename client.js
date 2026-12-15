@@ -253,10 +253,22 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function lowEffortId(modelInfo) {
+      const efforts = modelInfo && modelInfo.reasoning && Array.isArray(modelInfo.reasoning.efforts)
+        ? modelInfo.reasoning.efforts
+        : []
+      const byId = efforts.find(e => e && typeof e.id === 'string' && e.id.toLowerCase() === 'low')
+      if (byId) return byId.id
+      const byName = efforts.find(e => e && typeof e.id === 'string' && typeof e.name === 'string' && /^(low|低)$/i.test(e.name.trim()))
+      return byName ? byName.id : ''
+    }
+
     function pickEffortFor(modelInfo, requested) {
       const reasoning = modelInfo && modelInfo.reasoning
       if (!reasoning || !Array.isArray(reasoning.efforts) || reasoning.efforts.length === 0) return ''
       if (typeof requested === 'string' && requested && reasoning.efforts.some(e => e && e.id === requested)) return requested
+      const low = lowEffortId(modelInfo)
+      if (low) return low
       if (typeof reasoning.defaultEffort === 'string' && reasoning.efforts.some(e => e && e.id === reasoning.defaultEffort)) return reasoning.defaultEffort
       return ''
     }
@@ -465,11 +477,11 @@ window.__ModuleLoader__.load({
         if (!candidate || typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') continue
         const item = flat.find(x => x.provider === candidate.provider && x.model.id === candidate.model)
         if (!item) continue
-        const effort = pickEffortFor(item.model, candidate.reasoningEffort)
+        const effort = pickEffortFor(item.model, undefined)
         return { provider: candidate.provider, model: candidate.model, ...(effort ? { reasoningEffort: effort } : {}) }
       }
       if (main && typeof main.provider === 'string' && main.provider && typeof main.model === 'string' && main.model) {
-        return { provider: main.provider, model: main.model, ...(main.reasoningEffort ? { reasoningEffort: main.reasoningEffort } : {}) }
+        return { provider: main.provider, model: main.model }
       }
       if (flat.length > 0) {
         const item = flat[0]
@@ -572,7 +584,14 @@ window.__ModuleLoader__.load({
       const now = Date.now()
       let model = { provider: '', model: '' }
       if (baseModel && typeof baseModel.provider === 'string' && baseModel.provider && typeof baseModel.model === 'string' && baseModel.model) {
-        model = normalizeStoredModel(baseModel)
+        const inherited = normalizeStoredModel(baseModel)
+        const item = flattenCatalog(catalogStore.state.groups).find(x => x.provider === inherited.provider && x.model.id === inherited.model)
+        if (item) {
+          const effort = pickEffortFor(item.model, undefined)
+          model = { provider: inherited.provider, model: inherited.model, ...(effort ? { reasoningEffort: effort } : {}) }
+        } else {
+          model = inherited
+        }
       } else {
         model = normalizeStoredModel(defaultModelSelection(sessionId))
       }
