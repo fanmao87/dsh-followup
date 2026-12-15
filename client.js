@@ -18,6 +18,13 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const { useState, useEffect, useLayoutEffect, useRef, useMemo, Component } = React
+    let MarkdownText = null
+    try {
+      const primitives = require('@deepseek-ai/dsh-client-ui-primitives')
+      MarkdownText = primitives && primitives.MarkdownText ? primitives.MarkdownText : null
+    } catch (error) {
+      console.warn('[dsh-followup] Markdown renderer is unavailable; answers will stay plain text:', error)
+    }
 
     const SELECTION_OVERLAY_ID = 'dsh-followup:chat-selection'
     const TAB_ID = 'dsh-followup:panel'
@@ -59,6 +66,7 @@ window.__ModuleLoader__.load({
           send: '发送',
           stop: '停止',
           retry: '重试',
+          mdFootnotes: '脚注',
           inputPlaceholder: '继续追问…（Enter 发送，Shift+Enter 换行）',
           streaming: '生成中…',
           stopped: '已停止',
@@ -102,6 +110,7 @@ window.__ModuleLoader__.load({
           send: 'Send',
           stop: 'Stop',
           retry: 'Retry',
+          mdFootnotes: 'Footnotes',
           inputPlaceholder: 'Ask a follow-up… (Enter to send, Shift+Enter for a newline)',
           streaming: 'Generating…',
           stopped: 'Stopped',
@@ -122,6 +131,12 @@ window.__ModuleLoader__.load({
           retryPanel: 'Retry',
           historyEmpty: 'No follow-up history',
         }
+
+    // Identity-stable Markdown chrome labels: MarkdownText caches streaming renders on this object.
+    const MD_LABELS = {
+      code: { copyLabel: TXT.copy, copiedLabel: TXT.copied },
+      footnotes: TXT.mdFootnotes,
+    }
 
     // ── Theme colors (only --dsw-alias-* tokens) ────────────────────────────
     const C = {
@@ -173,6 +188,7 @@ window.__ModuleLoader__.load({
       msgRole: { fontSize: 11, color: C.text2, marginBottom: 2 },
       msgUser: { background: C.layer2, borderRadius: 6, padding: '6px 8px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
       msgAssistant: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
+      msgAssistantMd: { wordBreak: 'break-word', color: C.text, minWidth: 0 },
       meta: { fontSize: 11, color: C.text2, marginTop: 2 },
       error: { fontSize: 12, color: C.error, marginTop: 3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
       composerRow: { display: 'flex', gap: 6, alignItems: 'flex-end', padding: '8px 10px', borderTop: '1px solid ' + C.border1, flexShrink: 0 },
@@ -1304,7 +1320,9 @@ window.__ModuleLoader__.load({
           : message.status === 'stopped' ? TXT.stopped : ''
         return h('div', { key: String(message.createdAt || 0) + ':' + String(index), 'data-fu-msg': String(index), style: S.msg },
           h('div', { style: S.msgRole }, isAssistant ? TXT.assistant : TXT.you),
-          h('div', { style: isAssistant ? S.msgAssistant : S.msgUser }, text),
+          isAssistant && MarkdownText
+            ? h('div', { style: S.msgAssistantMd }, h(MarkdownText, { text, streaming, labels: MD_LABELS }))
+            : h('div', { style: isAssistant ? S.msgAssistant : S.msgUser }, text),
           isAssistant
             ? h('div', { style: S.meta },
                 meta,
