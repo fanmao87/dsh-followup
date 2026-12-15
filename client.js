@@ -988,11 +988,25 @@ window.__ModuleLoader__.load({
       return floatStore.topZ
     }
 
-    function focusFloat(winId) {
-      const target = floatStore.windows.find(w => w.id === winId)
-      if (!target || target.z === floatStore.topZ) return
+    function focusFloat(winId, node) {
+      const windows = floatStore.windows
+      const target = windows.find(w => w.id === winId)
+      if (!target) return null
+      const top = windows.reduce((max, w) => Math.max(max, w.z || 0), 0)
+      const topCount = windows.filter(w => (w.z || 0) === top).length
+      const alreadyTop = (target.z || 0) === top && topCount === 1
+      if (alreadyTop) {
+        if (node && node.style) {
+          try { node.style.zIndex = String(FLOAT_Z_BASE + (target.z || 0)) } catch { /* ignore */ }
+        }
+        return target.z || 0
+      }
       const z = nextFloatZ()
       mutateFloats(prev => prev.map(w => (w.id === winId ? { ...w, z } : w)))
+      if (node && node.style) {
+        try { node.style.zIndex = String(FLOAT_Z_BASE + z) } catch { /* ignore */ }
+      }
+      return z
     }
 
     function clampNumber(value, min, max) {
@@ -1768,11 +1782,39 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Native capture listener: portals rendered by React can miss React's own
+    // delegated capture handlers in some hosts, and a native pointerdown also
+    // fires for scrollbars, drag handles and text selection. Whatever part of a
+    // floating window is clicked or focused, raise that window immediately.
+    function installFloatFocus() {
+      if (typeof document === 'undefined') return () => {}
+      const raise = (event) => {
+        const target = event.target
+        const el = target && typeof target.closest === 'function'
+          ? target.closest('[data-dsh-followup-float]')
+          : null
+        if (!el) return
+        const id = el.getAttribute('data-dsh-followup-float')
+        if (id) focusFloat(id, el)
+      }
+      document.addEventListener('pointerdown', raise, true)
+      document.addEventListener('mousedown', raise, true)
+      document.addEventListener('focusin', raise, true)
+      return () => {
+        document.removeEventListener('pointerdown', raise, true)
+        document.removeEventListener('mousedown', raise, true)
+        document.removeEventListener('focusin', raise, true)
+      }
+    }
+
     function FloatsOverlay() {
       const windows = useFloats()
       const catalog = useCatalog()
       if (windows.length === 0) return null
-      const content = h(React.Fragment, null, windows.map(win => h(FloatWindow, { key: win.id, win, catalog })))
+      // Ascending z order keeps DOM order aligned with stacking order; each
+      // window still carries its own inline z-index and clicking raises it.
+      const ordered = windows.slice().sort((a, b) => (a.z || 0) - (b.z || 0))
+      const content = h(React.Fragment, null, ordered.map(win => h(FloatWindow, { key: win.id, win, catalog })))
       if (createPortal && typeof document !== 'undefined' && document.body) return createPortal(content, document.body)
       return content
     }
@@ -2056,20 +2098,98 @@ window.__ModuleLoader__.load({
         }
         setMainModelReader(readMainModel)
 
+        function createThreadForQuote(sessionId, requestId, quote) {
+          const existing = getThreads(sessionId).find(t => t.requestId === requestId)
+          if (existing) return existing
+          return createThread(sessionId, { quote, parentThreadId: null, requestId })
+        }
+
+        // Open (or reveal) the panel in the session that owns the selection and
+        // verify that it is actually on screen: the sidebar service can still be
+        // mounting, the Session's store can be adopted a tick later, or the
+        // column can be collapsed. Verify over a few frames; if the right column
+        // still cannot show it, fall back to a floating window so the click
+        // always produces a visible follow-up.
+        function openPanelFor(sessionId, params) {
+          const requestId = params.requestId
+          const quote = params.quote
+          let attempts = 0
+          let fallbackOpened = false
+          const maxAttempts = 24
+          const finishWithFloat = () => {
+            if (fallbackOpened) return
+            fallbackOpened = true
+            console.warn('[dsh-followup] the right sidebar could not reveal the follow-up panel; opening a floating window instead')
+            const thread = createThreadForQuote(sessionId, requestId, quote)
+            if (thread) openFloat(sessionId, thread.id)
+          }
+          const isVisible = (found) => {
+            const sidebar = found.sidebar
+            const mounted = sidebar.mounted && typeof sidebar.mounted.getSnapshot === 'function'
+              ? sidebar.mounted.getSnapshot()
+              : undefined
+            if (mounted !== sessionId) return false
+            let tab = null
+            try {
+              const tabs = typeof sidebar.tabsIn === 'function' ? sidebar.tabsIn(sessionId) : []
+              tab = tabs.find(t => t.kind === TAB_KIND) || null
+            } catch { tab = null }
+            if (!tab) return false
+            let expanded = true
+            try {
+              expanded = typeof sidebar.isExpanded === 'function' ? sidebar.isExpanded() : true
+            } catch { expanded = true }
+            if (!expanded) {
+              try {
+                if (typeof sidebar.toggleExpanded === 'function') sidebar.toggleExpanded()
+              } catch { /* retry on the next attempt */ }
+              return false
+            }
+            try {
+              const active = typeof sidebar.active === 'function' ? sidebar.active() : undefined
+              if (active && active.kind === TAB_KIND) return true
+              if (typeof sidebar.focus === 'function') sidebar.focus(tab.id)
+              return false
+            } catch { return false }
+          }
+          const attempt = () => {
+            installSidebar()
+            const found = services
+            if (found) {
+              try {
+                const sidebar = found.sidebar
+                let hasTab = false
+                try {
+                  const tabs = typeof sidebar.tabsIn === 'function' ? sidebar.tabsIn(sessionId) : []
+                  hasTab = tabs.some(t => t.kind === TAB_KIND)
+                } catch { /* treat as not open */ }
+                if (!hasTab) {
+                  const mounted = sidebar.mounted && typeof sidebar.mounted.getSnapshot === 'function'
+                    ? sidebar.mounted.getSnapshot()
+                    : undefined
+                  if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(sessionId, TAB_KIND, { params })
+                  else if (mounted === sessionId) sidebar.openTab(TAB_KIND, { params })
+                }
+              } catch (error) {
+                console.warn('[dsh-followup] opening the follow-up panel failed:', error)
+              }
+            }
+            attempts += 1
+            if (found && isVisible(found)) return
+            if (attempts < maxAttempts) {
+              window.setTimeout(attempt, 70)
+              return
+            }
+            finishWithFloat()
+          }
+          attempt()
+        }
+
         const opener = {
           open(sessionId, rawText) {
             if (typeof rawText !== 'string' || rawText.trim() === '') return
-            const mounted = services
-            if (mounted === null) {
-              console.warn('[dsh-followup] the right sidebar is unavailable; cannot open the follow-up panel')
-              return
-            }
             const params = { requestId: uid(), quote: clipText(rawText, MAX_QUOTE_CHARS) }
-            try {
-              mounted.sidebar.openTab(TAB_KIND, { params })
-            } catch (error) {
-              console.warn('[dsh-followup] opening the follow-up panel failed:', error)
-            }
+            openPanelFor(sessionId, params)
           },
         }
 
@@ -2105,6 +2225,8 @@ window.__ModuleLoader__.load({
         c.effect(() => installTabDragFeedback(), 'dsh-followup: sidebar tab drag feedback')
 
         c.effect(() => installStorageSync(), 'dsh-followup: cross-tab storage sync')
+
+        c.effect(() => installFloatFocus(), 'dsh-followup: floating window focus')
 
         // Main-chat entry: a 「追问」 pill beside the native 「引用文本」 pill on
         // left selection. It never registers a text interaction, so the built-in
