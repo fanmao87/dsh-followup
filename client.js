@@ -16,7 +16,9 @@ window.__ModuleLoader__.load({
   id: 'dsh-followup',
   factory: (require) => {
     const React = require('react')
+    const ReactDOM = require('react-dom')
     const h = React.createElement
+    const createPortal = ReactDOM && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal : null
     const { useState, useEffect, useLayoutEffect, useRef, useMemo, Component } = React
     let MarkdownText = null
     try {
@@ -38,6 +40,9 @@ window.__ModuleLoader__.load({
     const FLOAT_DEFAULT_H = 520
     const FLOAT_MIN_W = 300
     const FLOAT_MIN_H = 220
+    // Portaled to document.body so floats sit above the whole DSH frame (sidebar, drawer,
+    // native float layer). Keep this below the selection-toolbar z-index (2147483000).
+    const FLOAT_Z_BASE = 1000000000
 
     // ── Copy ────────────────────────────────────────────────────────────────
     const IS_ZH = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')
@@ -1409,7 +1414,7 @@ window.__ModuleLoader__.load({
         )
       })() : null
 
-      return h('div', { style: S.threadWrap, 'data-dsh-followup-thread': thread.id },
+      const threadNode = h('div', { style: S.threadWrap, 'data-dsh-followup-thread': thread.id },
         h('div', { style: S.threadHead },
           parentThread
             ? h('div', { style: { marginBottom: 4 } },
@@ -1459,7 +1464,12 @@ window.__ModuleLoader__.load({
           }, effortOptions),
           modelIssue ? h('div', { style: { width: '100%', color: C.warn, fontSize: 12 } }, TXT.modelLoadFailed + modelIssue) : null,
         ),
-        menuNode,
+      )
+      // The selection toolbar goes to document.body too: a lower-z float must not be able
+      // to cover the toolbar of the float that currently has the selection.
+      return h(React.Fragment, null,
+        threadNode,
+        menuNode ? (createPortal && document.body ? createPortal(menuNode, document.body) : menuNode) : null,
       )
     }
 
@@ -1582,13 +1592,14 @@ window.__ModuleLoader__.load({
 
       return h('section', {
         'data-dsh-followup-float': win.id,
-        onPointerDown: () => { focusFloat(win.id) },
+        onPointerDownCapture: () => { focusFloat(win.id) },
+        onFocusCapture: () => { focusFloat(win.id) },
         style: {
           position: 'fixed', left: geometry.x, top: geometry.y, width: geometry.w, height: geometry.h,
           display: 'flex', flexDirection: 'column', minWidth: FLOAT_MIN_W, minHeight: FLOAT_MIN_H,
           background: C.bg, color: C.text, border: '1px solid ' + C.border2, borderRadius: 10,
           boxShadow: '0 12px 40px rgba(0,0,0,0.32)', overflow: 'hidden',
-          zIndex: 100 + (win.z || 0), pointerEvents: 'auto', boxSizing: 'border-box',
+          zIndex: FLOAT_Z_BASE + (win.z || 0), pointerEvents: 'auto', boxSizing: 'border-box',
         },
       },
         h('header', {
@@ -1637,7 +1648,10 @@ window.__ModuleLoader__.load({
     function FloatsOverlay() {
       const windows = useFloats()
       const catalog = useCatalog()
-      return h(React.Fragment, null, windows.map(win => h(FloatWindow, { key: win.id, win, catalog })))
+      if (windows.length === 0) return null
+      const content = h(React.Fragment, null, windows.map(win => h(FloatWindow, { key: win.id, win, catalog })))
+      if (createPortal && typeof document !== 'undefined' && document.body) return createPortal(content, document.body)
+      return content
     }
 
     // ── Main-chat left-selection entry (shell.overlay) ──────────────────────
