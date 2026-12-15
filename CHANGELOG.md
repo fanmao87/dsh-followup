@@ -2,6 +2,14 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.4] — 2026-12-15
+
+### Fixed
+
+- Clicking 「追问」 while the right sidebar already has a 「追问」 page now always creates the new thread in that existing page. The old code skipped `openTabIn` when the tab already existed, so the panel never received the new navigation params; the request only appeared in the fallback floating window after the retry timeout.
+- Removed the automatic floating-window fallback entirely. Clicking 「追问」 only opens/updates the right-sidebar panel; floating windows are created only by the user dragging the tab out or choosing 「浮窗追问」.
+- The composer focus now targets the sidebar panel's own root and retries across a few frames, so the cursor reliably lands in the new thread's input box even when floating windows also exist.
+
 ## [0.2.3] — 2026-12-15
 
 ### Fixed
