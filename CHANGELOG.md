@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
+
+## [0.2.0] — 2026-12-15
+
+### Fixed
+
+- Primary buttons (发送 / 追问) showed no visible label in the dark theme. They now use the primary button fill token with `--dsw-alias-label-primary-foreground` text.
+
+### Added
+
+- **Floating follow-up windows**: nested follow-ups can open in a floating window on the frame-wide overlay (`shell.overlay`); the same thread reuses and focuses its existing window, and deleting a thread closes its windows.
+- **Floating window dragging and resizing**: drag inside the DSH window anywhere; resize from all four edges and four corners (8 handles); minimum size 300×220; position/size persisted in localStorage.
+- **Left-select entry in the main chat**: selecting text with the left mouse button shows a 「追问」 pill next to the native 「引用文本」 pill, using the native text-interaction surface as the visibility/position anchor.
+- **Nested selection toolbar**: selecting text inside the panel or a floating window shows 「追问 / 浮窗追问 / 复制」.
+- Shared per-session thread store used by the sidebar panel and all floating windows, including cross-tab storage sync.
+
+### Changed
+
+- Model and reasoning-effort selectors moved below the composer textarea (panel and floating windows).
+- Nested follow-up entry changed from right-click to left selection.
+- Removed the plugin's right-click text-interaction surface and interaction registration; the native right-click menu and the built-in 「引用文本」 flow are untouched.
+- Documentation, package version, README and USAGE updated for the new interactions.
+
+### Notes / limits
+
+- Floating windows stay inside the DSH window (confirmed scope: drag within the window); they cannot leave the application window from a web plugin.
+- Threads are kept in localStorage per session; floating-window layouts are kept in localStorage.
+
+## [0.1.0] — initial import
+
+- Single right-sidebar 「追问」 panel with session-context follow-ups, nested threads and history.
+- Per-thread model and reasoning-effort selection; streaming answers with stop and retry.
+- Host API: `POST /followup/api/catalog` and `POST /followup/api/ask` (stateless; reads the main session surface live; never writes the main session log or creates a session).

@@ -1,7 +1,7 @@
 {
   "name": "dsh-followup",
-  "version": "0.1.0",
-  "description": "DSH web plugin: select text in a conversation, right-click 追问, and ask in a right-sidebar panel with the current session context — no new session; nested follow-ups, model and reasoning-effort pickers.",
+  "version": "0.2.0",
+  "description": "DSH web plugin: select conversation text with the left mouse button to ask a follow-up beside 引用文本, in a right-sidebar panel or floating windows with the current session context — no new session; nested follow-ups, per-thread model and reasoning-effort pickers below the input.",
   "type": "module",
   "license": "MIT",
   "main": "index.js",
@@ -23,7 +23,6 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-sidebar-right"
       ]
     }
@@ -35,6 +34,8 @@
     "locale",
     "icon.svg",
     "README.md",
-    "USAGE.md"
+    "USAGE.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ]
 }
