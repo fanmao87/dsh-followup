@@ -1,11 +1,11 @@
 /**
  * dsh-followup client half.
  *
- *  - Native chat text interaction: right-click on a selection shows a small
- *    「追问 / 复制」 surface (keyed slot conversation.chat.text-interaction).
+ *  - Selecting text in the main chat (left-drag / keyboard) shows a 「追问」
+ *    button right beside the native 「引用文本」 button (shell.overlay).
  *  - A right-sidebar page tab (kind `followup`) hosting one panel with:
  *    thread history (tree), model + reasoning-effort pickers, streaming answers,
- *    and nested follow-up (right-click a selection inside a panel message).
+ *    and nested follow-up (left-select text inside a panel message).
  *
  * Threads are stored per session in localStorage through a module-level store
  * shared by every view (panel, floating windows, selection tools); the host
@@ -17,9 +17,9 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     const React = require('react')
     const h = React.createElement
-    const { useState, useEffect, useRef, useMemo, Component } = React
+    const { useState, useEffect, useLayoutEffect, useRef, useMemo, Component } = React
 
-    const INTERACTION_ID = 'followup'
+    const SELECTION_OVERLAY_ID = 'dsh-followup:chat-selection'
     const TAB_ID = 'dsh-followup:panel'
     const TAB_KIND = 'followup'
     const STORAGE_PREFIX = 'dsh-followup.v1.'
@@ -46,7 +46,7 @@ window.__ModuleLoader__.load({
           copied: '已复制',
           copyFailed: '复制失败',
           history: '历史',
-          newHint: '在对话中选中文本，右键选择「追问」即可开始；追问面板里也可以继续选中文字嵌套追问。',
+          newHint: '在对话中选中文本，松开鼠标后点击「追问」即可开始；面板或浮窗里选中文字也可以继续追问。',
           emptyThreads: '还没有追问。',
           quote: '引用',
           you: '你',
@@ -89,7 +89,7 @@ window.__ModuleLoader__.load({
           copied: 'Copied',
           copyFailed: 'Copy failed',
           history: 'History',
-          newHint: 'Select text in the conversation, then right-click and choose "Ask". You can also select text inside a follow-up answer to ask a nested follow-up.',
+          newHint: 'Select text in the conversation and release the mouse, then click "Ask". Selecting text inside a follow-up answer also lets you ask again.',
           emptyThreads: 'No follow-ups yet.',
           quote: 'Quote',
           you: 'You',
@@ -208,15 +208,6 @@ window.__ModuleLoader__.load({
     function messageOf(error) {
       if (error && typeof error === 'object' && typeof error.message === 'string') return error.message
       return String(error)
-    }
-
-    function safeReadText(request) {
-      try {
-        const text = request.readText()
-        return typeof text === 'string' ? text : null
-      } catch {
-        return null
-      }
     }
 
     async function copyText(text) {
@@ -1170,6 +1161,69 @@ window.__ModuleLoader__.load({
         }
       }, [menu])
 
+      // Left-select inside a message shows the nested follow-up toolbar.
+      useEffect(() => {
+        let raf = 0
+        function checkSelection() {
+          raf = 0
+          const container = messagesRef.current
+          if (!container) { setMenu(null); return }
+          const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
+          if (!selection || selection.rangeCount === 0 || selection.isCollapsed) { setMenu(null); return }
+          const text = selection.toString()
+          if (!text || !text.trim()) { setMenu(null); return }
+          const anchorEl = nodeElement(selection.anchorNode)
+          const focusEl = nodeElement(selection.focusNode)
+          if (!anchorEl || !focusEl || !container.contains(anchorEl) || !container.contains(focusEl)) { setMenu(null); return }
+          const anchorMsg = typeof anchorEl.closest === 'function' ? anchorEl.closest('[data-fu-msg]') : null
+          const focusMsg = typeof focusEl.closest === 'function' ? focusEl.closest('[data-fu-msg]') : null
+          if (!anchorMsg || !focusMsg || anchorMsg !== focusMsg) { setMenu(null); return }
+          let rect = null
+          try {
+            const range = selection.getRangeAt(0)
+            const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0)
+            rect = rects.length ? rects[0] : range.getBoundingClientRect()
+          } catch { rect = null }
+          if (!rect || (rect.width === 0 && rect.height === 0)) { setMenu(null); return }
+          const width = 238
+          const height = 44
+          const vw = window.innerWidth || 1200
+          const vh = window.innerHeight || 800
+          const left = Math.max(8, Math.min(Math.round(rect.left), Math.max(8, vw - width - 8)))
+          let top = Math.round(rect.top - height - 8)
+          if (top < 8) top = Math.min(Math.round(rect.bottom + 8), Math.max(8, vh - height - 8))
+          const clipped = clipText(text, MAX_QUOTE_CHARS)
+          setMenu(prev => {
+            if (prev && prev.x === left && prev.y === top && prev.text === clipped && prev.threadId === thread.id) return prev
+            return { x: left, y: top, text: clipped, threadId: thread.id }
+          })
+        }
+        function schedule() {
+          if (raf) return
+          raf = requestAnimationFrame(checkSelection)
+        }
+        const onPointerDown = (event) => {
+          if (menuRef.current && event.target && menuRef.current.contains(event.target)) return
+          setMenu(null)
+        }
+        const onScrollOrResize = () => setMenu(null)
+        document.addEventListener('selectionchange', schedule)
+        document.addEventListener('mouseup', schedule, true)
+        document.addEventListener('keyup', schedule, true)
+        document.addEventListener('pointerdown', onPointerDown, true)
+        window.addEventListener('scroll', onScrollOrResize, true)
+        window.addEventListener('resize', onScrollOrResize)
+        return () => {
+          if (raf) cancelAnimationFrame(raf)
+          document.removeEventListener('selectionchange', schedule)
+          document.removeEventListener('mouseup', schedule, true)
+          document.removeEventListener('keyup', schedule, true)
+          document.removeEventListener('pointerdown', onPointerDown, true)
+          window.removeEventListener('scroll', onScrollOrResize, true)
+          window.removeEventListener('resize', onScrollOrResize)
+        }
+      }, [thread.id])
+
       function submit() {
         const text = composer.trim()
         if (!text) return
@@ -1202,29 +1256,6 @@ window.__ModuleLoader__.load({
         if (sessionId !== undefined) focusThreadComposer(child.id)
         requestAnimationFrame(() => {
           try { if (composerRef.current) composerRef.current.focus() } catch { /* ignore */ }
-        })
-      }
-
-      function handleMessagesContextMenu(event) {
-        const container = messagesRef.current
-        if (!container) return
-        const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
-        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return
-        const text = selection.toString()
-        if (!text || !text.trim()) return
-        const anchorEl = nodeElement(selection.anchorNode)
-        const focusEl = nodeElement(selection.focusNode)
-        if (!anchorEl || !focusEl || !container.contains(anchorEl) || !container.contains(focusEl)) return
-        const anchorMsg = typeof anchorEl.closest === 'function' ? anchorEl.closest('[data-fu-msg]') : null
-        const focusMsg = typeof focusEl.closest === 'function' ? focusEl.closest('[data-fu-msg]') : null
-        if (!anchorMsg || !focusMsg || anchorMsg !== focusMsg) return
-        event.preventDefault()
-        event.stopPropagation()
-        setMenu({
-          x: event.clientX,
-          y: event.clientY,
-          text: clipText(text, MAX_QUOTE_CHARS),
-          threadId: thread.id,
         })
       }
 
@@ -1352,26 +1383,7 @@ window.__ModuleLoader__.load({
             h('div', { style: S.quoteText }, thread.quote || '—'),
           ),
         ),
-        h('div', { style: S.modelRow },
-          h('span', { style: S.smallLabel }, TXT.model),
-          h('select', {
-            value: modelSelectValue,
-            disabled: busy || (catalog.status === 'loading' && flatModels.length === 0),
-            onChange: (event) => selectThreadModel(sessionId, thread.id, event.target.value),
-            style: { ...S.select, flex: '1 1 140px' },
-            title: TXT.model,
-          }, modelOptions),
-          h('span', { style: S.smallLabel }, TXT.effort),
-          h('select', {
-            value: effortValue,
-            disabled: busy || efforts.length === 0,
-            onChange: (event) => selectThreadEffort(sessionId, thread.id, event.target.value === '__none__' ? '' : event.target.value),
-            style: { ...S.select, flex: '0 1 110px' },
-            title: efforts.length === 0 ? TXT.effortUnsupported : TXT.effort,
-          }, effortOptions),
-          modelIssue ? h('div', { style: { width: '100%', color: C.warn, fontSize: 12 } }, TXT.modelLoadFailed + modelIssue) : null,
-        ),
-        h('div', { ref: messagesRef, style: S.messages, onContextMenu: handleMessagesContextMenu },
+        h('div', { ref: messagesRef, style: S.messages },
           messages.length > 0
             ? messageNodes
             : h('div', { style: S.hint }, TXT.newHint),
@@ -1390,6 +1402,25 @@ window.__ModuleLoader__.load({
           streamingHere
             ? h(Btn, { onClick: () => stopThread(thread.id), style: S.sendBtn }, TXT.stop)
             : h(Btn, { primary: true, disabled: busy, onClick: submit, style: S.sendBtn }, TXT.send),
+        ),
+        h('div', { style: S.modelRow },
+          h('span', { style: S.smallLabel }, TXT.model),
+          h('select', {
+            value: modelSelectValue,
+            disabled: busy || (catalog.status === 'loading' && flatModels.length === 0),
+            onChange: (event) => selectThreadModel(sessionId, thread.id, event.target.value),
+            style: { ...S.select, flex: '1 1 140px' },
+            title: TXT.model,
+          }, modelOptions),
+          h('span', { style: S.smallLabel }, TXT.effort),
+          h('select', {
+            value: effortValue,
+            disabled: busy || efforts.length === 0,
+            onChange: (event) => selectThreadEffort(sessionId, thread.id, event.target.value === '__none__' ? '' : event.target.value),
+            style: { ...S.select, flex: '0 1 110px' },
+            title: efforts.length === 0 ? TXT.effortUnsupported : TXT.effort,
+          }, effortOptions),
+          modelIssue ? h('div', { style: { width: '100%', color: C.warn, fontSize: 12 } }, TXT.modelLoadFailed + modelIssue) : null,
         ),
         menuNode,
       )
@@ -1572,6 +1603,129 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null, windows.map(win => h(FloatWindow, { key: win.id, win, catalog })))
     }
 
+    // ── Main-chat left-selection entry (shell.overlay) ──────────────────────
+    // Sits right next to the native 「引用文本」 pill: visible only while the
+    // native text-interaction surface is showing for a valid chat selection.
+    function ChatSelectionBar(props) {
+      const { opener } = props
+      const [bar, setBar] = useState(null)
+      const barRef = useRef(null)
+      const lastKeyRef = useRef('')
+
+      useEffect(() => {
+        let raf = 0
+        let poll = 0
+        function clear() {
+          if (lastKeyRef.current !== '') {
+            lastKeyRef.current = ''
+            setBar(null)
+          }
+        }
+        function check() {
+          try {
+            const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
+            if (!selection || selection.rangeCount === 0 || selection.isCollapsed) { clear(); return }
+            const text = selection.toString()
+            if (!text || !text.trim()) { clear(); return }
+            const anchorEl = nodeElement(selection.anchorNode)
+            const focusEl = nodeElement(selection.focusNode)
+            if (!anchorEl || !focusEl) { clear(); return }
+            if (typeof anchorEl.closest === 'function' && anchorEl.closest('[data-dsh-followup], [data-dsh-followup-float]')) { clear(); return }
+            const conv = typeof anchorEl.closest === 'function' ? anchorEl.closest('[data-conversation-session]') : null
+            if (!conv || !conv.contains(focusEl)) { clear(); return }
+            const sessionId = conv.getAttribute('data-conversation-session')
+            if (!sessionId) { clear(); return }
+            const surface = Array.from(conv.querySelectorAll('[data-text-interaction-surface]')).find((el) => {
+              if (el.style.visibility === 'hidden' || el.style.visibility === 'collapse') return false
+              const r = el.getBoundingClientRect()
+              return r.width > 0 && r.height > 0
+            })
+            if (!surface) { clear(); return }
+            const rect = surface.getBoundingClientRect()
+            const key = sessionId + '\n' + text + '\n' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height)
+            if (key === lastKeyRef.current) return
+            lastKeyRef.current = key
+            setBar({
+              key,
+              anchorLeft: Math.round(rect.left),
+              left: Math.round(rect.right + 6),
+              top: Math.round(rect.top + rect.height / 2),
+              sessionId,
+              text: clipText(text, MAX_QUOTE_CHARS),
+            })
+          } catch { /* ignore */ }
+        }
+        function schedule() {
+          if (raf) return
+          raf = requestAnimationFrame(() => { raf = 0; check() })
+        }
+        const onPointerDown = (event) => {
+          if (barRef.current && event.target && barRef.current.contains(event.target)) return
+          schedule()
+        }
+        const onKeyDown = (event) => { if (event.key === 'Escape') clear() }
+        document.addEventListener('selectionchange', schedule)
+        document.addEventListener('pointerup', schedule, true)
+        document.addEventListener('keyup', schedule, true)
+        document.addEventListener('pointerdown', onPointerDown, true)
+        document.addEventListener('keydown', onKeyDown, true)
+        window.addEventListener('scroll', schedule, true)
+        window.addEventListener('resize', schedule)
+        poll = window.setInterval(check, 150)
+        check()
+        return () => {
+          if (raf) cancelAnimationFrame(raf)
+          if (poll) clearInterval(poll)
+          document.removeEventListener('selectionchange', schedule)
+          document.removeEventListener('pointerup', schedule, true)
+          document.removeEventListener('keyup', schedule, true)
+          document.removeEventListener('pointerdown', onPointerDown, true)
+          document.removeEventListener('keydown', onKeyDown, true)
+          window.removeEventListener('scroll', schedule, true)
+          window.removeEventListener('resize', schedule)
+        }
+      }, [])
+
+      useLayoutEffect(() => {
+        if (!bar || !barRef.current) return
+        const width = barRef.current.getBoundingClientRect().width
+        const vw = window.innerWidth || 1280
+        let left = bar.left
+        if (left + width > vw - 8) left = Math.max(8, bar.anchorLeft - width - 6)
+        if (left !== bar.left) {
+          setBar(prev => (prev && prev.left !== left ? { ...prev, left } : prev))
+        }
+      }, [bar])
+
+      if (!bar) return null
+
+      function onAsk() {
+        if (!opener || typeof opener.open !== 'function') return
+        const current = bar
+        if (!current) return
+        try { window.getSelection()?.removeAllRanges() } catch { /* ignore */ }
+        lastKeyRef.current = ''
+        setBar(null)
+        opener.open(current.sessionId, current.text)
+      }
+
+      return h('button', {
+        ref: barRef,
+        type: 'button',
+        title: TXT.tabDesc,
+        onPointerDown: (event) => { event.preventDefault() },
+        onClick: onAsk,
+        style: {
+          position: 'fixed', left: bar.left, top: bar.top, transform: 'translateY(-50%)',
+          zIndex: 2147483000, padding: '5px 10px', margin: 0, border: 'none', borderRadius: 999,
+          background: 'var(--dsw-alias-button-floating-fill, ' + C.layer2 + ')',
+          color: 'var(--dsw-alias-label-primary, ' + C.text + ')',
+          font: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer', whiteSpace: 'nowrap',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.18)', pointerEvents: 'auto',
+        },
+      }, TXT.ask)
+    }
+
     // ── The right-sidebar panel ─────────────────────────────────────────────
     function Panel(props) {
       const { sessionId, params, revision, opener } = props
@@ -1687,11 +1841,10 @@ window.__ModuleLoader__.load({
     // ── Plugin activation ───────────────────────────────────────────────────
     function apply(ctx) {
       console.info('[dsh-followup] client applied')
-      ctx.inject(['slots', 'uiConversation'], (c) => {
+      ctx.inject(['slots'], (c) => {
         const slots = c.get('slots')
-        const uiConversation = c.get('uiConversation')
-        if (!slots || typeof slots.register !== 'function' || !uiConversation || !uiConversation.interactions) {
-          console.warn('[dsh-followup] slotted UI services unavailable; client plugin inactive')
+        if (!slots || typeof slots.register !== 'function') {
+          console.warn('[dsh-followup] the slots service is unavailable; client plugin inactive')
           return
         }
 
@@ -1746,42 +1899,6 @@ window.__ModuleLoader__.load({
           },
         }
 
-        function Surface(props) {
-          const [copied, setCopied] = useState(false)
-          const [failed, setFailed] = useState(false)
-          const keepSelection = (event) => { if (event && event.preventDefault) event.preventDefault() }
-          const onAsk = () => {
-            const text = safeReadText(props)
-            if (text === null || !text.trim()) return
-            try { if (typeof props.clearSelection === 'function') props.clearSelection() } catch { /* ignore */ }
-            try { if (typeof props.dismiss === 'function') props.dismiss() } catch { /* ignore */ }
-            opener.open(props.sessionId, text)
-          }
-          const onCopy = () => {
-            const text = safeReadText(props)
-            if (text === null || !text.trim()) return
-            copyText(text).then((ok) => {
-              if (ok) {
-                setCopied(true)
-                setTimeout(() => { try { if (typeof props.dismiss === 'function') props.dismiss() } catch { /* ignore */ } }, 350)
-              } else {
-                setFailed(true)
-              }
-            })
-          }
-          return h('div', {
-            style: {
-              display: 'inline-flex', alignItems: 'center', gap: 2, padding: 2, borderRadius: 8,
-              background: C.overlay, border: '1px solid ' + C.border2,
-              boxShadow: '0 4px 16px rgba(0,0,0,0.18)', color: C.text, fontSize: 12, lineHeight: 1.4,
-            },
-          },
-            h(Btn, { primary: true, onPointerDown: keepSelection, onClick: onAsk, style: { padding: '3px 10px' } }, TXT.ask),
-            h(Btn, { onPointerDown: keepSelection, onClick: onCopy, style: { padding: '3px 10px' } },
-              copied ? TXT.copied : failed ? TXT.copyFailed : TXT.copy),
-          )
-        }
-
         function Body(props) {
           let info
           try {
@@ -1807,25 +1924,15 @@ window.__ModuleLoader__.load({
           return h('span', { style: { whiteSpace: 'nowrap' } }, TXT.tabTitle)
         }
 
-        // Native chat entry: contextmenu on a selection inside a chat message.
-        c.effect(() => uiConversation.interactions.register({
-          id: INTERACTION_ID,
-          onInteraction(request) {
-            if (!request || request.trigger !== 'contextmenu' || !request.hasSelection) return
-            const text = safeReadText(request)
-            if (text === null || !text.trim()) return
-            try { request.preventDefault() } catch { /* ignore */ }
-            try { request.open() } catch (error) { console.warn('[dsh-followup] could not open the text surface:', error) }
-          },
-        }), 'dsh-followup: selection interaction')
-
-        // The keyed slot that renders our 「追问 / 复制」 surface.
-        c.effect(() => slots.inject('conversation.chat.text-interaction', () => slots.register({
-          name: 'conversation.chat.text-interaction',
-          key: INTERACTION_ID,
-        }, Surface)), 'dsh-followup: text interaction surface')
-
         c.effect(() => installStorageSync(), 'dsh-followup: cross-tab storage sync')
+
+        // Main-chat entry: a 「追问」 pill beside the native 「引用文本」 pill on
+        // left selection. It never registers a text interaction, so the built-in
+        // quote flow and the native right-click menu remain untouched.
+        c.effect(() => slots.inject('shell.overlay', () => slots.register({
+          name: 'shell.overlay',
+          id: SELECTION_OVERLAY_ID,
+        }, (props) => h(ChatSelectionBar, { ...props, opener }))), 'dsh-followup: chat selection entry')
 
         // Floating follow-up windows live on the frame-wide overlay layer.
         c.effect(() => slots.inject('shell.overlay', () => slots.register({
