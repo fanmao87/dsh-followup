@@ -1,0 +1,8 @@
+# dsh-followup bundle patch
+#
+# One plugin row: the host half (index.js) serves /followup/api, and the
+# client half (client.js) contributes the chat selection surface and the
+# right-sidebar page tab. No sidebar dependency is injected by the plugin.
+- insert:
+    - id: dsh-followup
+      name: 'dsh-followup'

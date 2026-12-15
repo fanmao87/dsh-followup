@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Follow-up",
+    "description": "Select text in a conversation and ask a follow-up in the right sidebar, with the current session as context and without opening a new session; supports nested follow-ups and model/reasoning-effort selection."
+  }
+}
