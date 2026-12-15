@@ -120,6 +120,9 @@ window.__ModuleLoader__.load({
       border1: 'var(--dsw-alias-border-l1)',
       border2: 'var(--dsw-alias-border-l2)',
       primary: 'var(--dsw-alias-brand-primary)',
+      primaryFill: 'var(--dsw-alias-button-primary-fill)',
+      primaryHover: 'var(--dsw-alias-button-primary-hover)',
+      onPrimary: 'var(--dsw-alias-label-primary-foreground)',
       text: 'var(--dsw-alias-label-primary)',
       text2: 'var(--dsw-alias-label-secondary)',
       error: 'var(--dsw-alias-state-error-primary)',
@@ -415,11 +418,11 @@ window.__ModuleLoader__.load({
       const base = {
         font: 'inherit', fontSize: 12, lineHeight: 1.4, cursor: disabled ? 'not-allowed' : 'pointer',
         borderRadius: 6, padding: '3px 9px', border: '1px solid ' + (primary ? 'transparent' : C.border2),
-        background: primary ? C.primary : 'transparent', color: primary ? '#fff' : C.text,
+        background: primary ? C.primaryFill : 'transparent', color: primary ? C.onPrimary : C.text,
         opacity: disabled ? 0.5 : 1, whiteSpace: 'nowrap', ...style,
       }
       if (hover && !disabled) {
-        if (primary) base.filter = 'brightness(1.08)'
+        if (primary) base.background = C.primaryHover
         else base.background = C.layer2
       }
       return h('button', {
