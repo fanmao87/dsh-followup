@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.5] — 2026-12-15
+
+### Changed
+
+- Streaming answers no longer follow the bottom of the transcript. When a question is sent (or a thread is opened), the newest user question is pinned to the top of the message area once the content exceeds the viewport; the answer grows below without moving the view. Any manual scroll, wheel, key, touch or pointer interaction in the message area releases the pin.
+- `ArrowUp` / `ArrowDown` scroll the transcript by one step and `PageUp` / `PageDown` page it, both in the sidebar panel and in floating windows. The keys work when focus is on the message area or any non-input control in the thread, and in the composer while it is empty; once typing or selecting inside the composer, normal caret behavior is kept.
+
 ## [0.2.4] — 2026-12-15
 
 ### Fixed
