@@ -1827,6 +1827,7 @@ window.__ModuleLoader__.load({
       const [bar, setBar] = useState(null)
       const barRef = useRef(null)
       const lastKeyRef = useRef('')
+      const pressingRef = useRef(false)
 
       useEffect(() => {
         let raf = 0
@@ -1838,6 +1839,10 @@ window.__ModuleLoader__.load({
           }
         }
         function check() {
+          // The native 「引用文本」 surface hides as soon as pointerdown reaches
+          // the document. While the user is pressing our button, keep the bar
+          // mounted so pointerdown → pointerup → click can complete.
+          if (pressingRef.current) return
           try {
             const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
             if (!selection || selection.rangeCount === 0 || selection.isCollapsed) { clear(); return }
@@ -1876,12 +1881,22 @@ window.__ModuleLoader__.load({
           raf = requestAnimationFrame(() => { raf = 0; check() })
         }
         const onPointerDown = (event) => {
-          if (barRef.current && event.target && barRef.current.contains(event.target)) return
+          if (barRef.current && event.target && barRef.current.contains(event.target)) {
+            pressingRef.current = true
+            return
+          }
+          pressingRef.current = false
+          schedule()
+        }
+        const onPointerRelease = () => {
+          if (!pressingRef.current) return
+          pressingRef.current = false
           schedule()
         }
         const onKeyDown = (event) => { if (event.key === 'Escape') clear() }
         document.addEventListener('selectionchange', schedule)
-        document.addEventListener('pointerup', schedule, true)
+        document.addEventListener('pointerup', onPointerRelease, true)
+        document.addEventListener('pointercancel', onPointerRelease, true)
         document.addEventListener('keyup', schedule, true)
         document.addEventListener('pointerdown', onPointerDown, true)
         document.addEventListener('keydown', onKeyDown, true)
@@ -1892,8 +1907,10 @@ window.__ModuleLoader__.load({
         return () => {
           if (raf) cancelAnimationFrame(raf)
           if (poll) clearInterval(poll)
+          pressingRef.current = false
           document.removeEventListener('selectionchange', schedule)
-          document.removeEventListener('pointerup', schedule, true)
+          document.removeEventListener('pointerup', onPointerRelease, true)
+          document.removeEventListener('pointercancel', onPointerRelease, true)
           document.removeEventListener('keyup', schedule, true)
           document.removeEventListener('pointerdown', onPointerDown, true)
           document.removeEventListener('keydown', onKeyDown, true)
@@ -1916,13 +1933,21 @@ window.__ModuleLoader__.load({
       if (!bar) return null
 
       function onAsk() {
-        if (!opener || typeof opener.open !== 'function') return
+        if (!opener || typeof opener.open !== 'function') {
+          pressingRef.current = false
+          return
+        }
         const current = bar
         if (!current) return
+        pressingRef.current = false
         try { window.getSelection()?.removeAllRanges() } catch { /* ignore */ }
         lastKeyRef.current = ''
         setBar(null)
-        opener.open(current.sessionId, current.text)
+        try {
+          opener.open(current.sessionId, current.text)
+        } catch (error) {
+          console.warn('[dsh-followup] opening the follow-up failed:', error)
+        }
       }
 
       return h('button', {
@@ -2030,7 +2055,7 @@ window.__ModuleLoader__.load({
         h(Btn, { onClick: () => handleDelete(row.thread.id), title: TXT.deleteTip, style: { padding: '1px 6px', fontSize: 11 } }, '×'),
       ))
 
-      return h('div', { style: S.root, 'data-dsh-followup': '' },
+      return h('div', { style: S.root, 'data-dsh-followup': '', 'data-dsh-followup-session': String(sessionId || '') },
         h('div', { style: S.header },
           h('div', { style: S.title }, TXT.tabTitle),
           h(Btn, { onClick: () => setHistoryOpen(v => !v), title: TXT.history }, TXT.history + ' (' + String(threads.length) + ')'),
@@ -2123,11 +2148,28 @@ window.__ModuleLoader__.load({
             const thread = createThreadForQuote(sessionId, requestId, quote)
             if (thread) openFloat(sessionId, thread.id)
           }
+          const panelShown = () => {
+            try {
+              const nodes = document.querySelectorAll('[data-dsh-followup-session]')
+              for (const node of nodes) {
+                if (node.getAttribute('data-dsh-followup-session') !== String(sessionId)) continue
+                const rect = node.getBoundingClientRect()
+                if (rect.width < 20 || rect.height < 20) continue
+                if (rect.right <= 0 || rect.bottom <= 0) continue
+                if (rect.left >= (window.innerWidth || 0) || rect.top >= (window.innerHeight || 0)) continue
+                return true
+              }
+            } catch { /* fall through */ }
+            return false
+          }
           const isVisible = (found) => {
             const sidebar = found.sidebar
-            const mounted = sidebar.mounted && typeof sidebar.mounted.getSnapshot === 'function'
-              ? sidebar.mounted.getSnapshot()
-              : undefined
+            let mounted = undefined
+            try {
+              mounted = sidebar.mounted && typeof sidebar.mounted.getSnapshot === 'function'
+                ? sidebar.mounted.getSnapshot()
+                : undefined
+            } catch { mounted = undefined }
             if (mounted !== sessionId) return false
             let tab = null
             try {
@@ -2147,10 +2189,13 @@ window.__ModuleLoader__.load({
             }
             try {
               const active = typeof sidebar.active === 'function' ? sidebar.active() : undefined
-              if (active && active.kind === TAB_KIND) return true
-              if (typeof sidebar.focus === 'function') sidebar.focus(tab.id)
-              return false
+              if (!active || active.kind !== TAB_KIND) {
+                if (typeof sidebar.focus === 'function') sidebar.focus(tab.id)
+                return false
+              }
             } catch { return false }
+            if (!panelShown()) return false
+            return getThreads(sessionId).some(t => t.requestId === requestId)
           }
           const attempt = () => {
             installSidebar()

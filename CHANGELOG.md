@@ -2,6 +2,14 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.3] — 2026-12-15
+
+### Fixed
+
+- The 「追问」 pill could disappear between pointerdown and click: the native 「引用文本」 surface hides on pointerdown, and the 150ms selection poll then unmounted our bar before the click fired. The bar now stays mounted while the pointer is pressed on it and only re-checks after pointerup/pointercancel.
+- Opening the sidebar now verifies that the follow-up panel body is actually rendered and on-screen for the selecting Session (DOM rect check, not only service flags) and that the request's thread was created before treating the open as successful; otherwise it keeps retrying and falls back to a floating window.
+- Opening errors from the selection bar are caught and logged instead of silently abandoning the click.
+
 ## [0.2.2] — 2026-12-15
 
 ### Fixed
