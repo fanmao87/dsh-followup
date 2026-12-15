@@ -1981,6 +1981,7 @@ window.__ModuleLoader__.load({
       const [historyOpen, setHistoryOpen] = useState(false)
       const processedRef = useRef(new Set())
       const composerFocusRef = useRef(0)
+      const rootRef = useRef(null)
 
       const active = useMemo(() => threads.find(t => t.id === activeId) || null, [threads, activeId])
 
@@ -2022,13 +2023,26 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!composerFocusRef.current) return
-        const id = requestAnimationFrame(() => {
-          try {
-            const el = document.querySelector('[data-dsh-followup] textarea')
-            if (el) el.focus()
-          } catch { /* ignore */ }
-        })
-        return () => cancelAnimationFrame(id)
+        let tries = 0
+        let frame = 0
+        let timer = 0
+        const focus = () => {
+          const root = rootRef.current
+          const el = root && typeof root.querySelector === 'function' ? root.querySelector('textarea') : null
+          if (!el || typeof el.focus !== 'function') return false
+          try { el.focus() } catch { return false }
+          return true
+        }
+        const tick = () => {
+          if (focus() || tries >= 20) return
+          tries += 1
+          timer = window.setTimeout(tick, 50)
+        }
+        frame = requestAnimationFrame(tick)
+        return () => {
+          cancelAnimationFrame(frame)
+          if (timer) window.clearTimeout(timer)
+        }
       }, [activeId])
 
       function handleDelete(threadId) {
@@ -2055,7 +2069,7 @@ window.__ModuleLoader__.load({
         h(Btn, { onClick: () => handleDelete(row.thread.id), title: TXT.deleteTip, style: { padding: '1px 6px', fontSize: 11 } }, '×'),
       ))
 
-      return h('div', { style: S.root, 'data-dsh-followup': '', 'data-dsh-followup-session': String(sessionId || '') },
+      return h('div', { ref: rootRef, style: S.root, 'data-dsh-followup': '', 'data-dsh-followup-session': String(sessionId || '') },
         h('div', { style: S.header },
           h('div', { style: S.title }, TXT.tabTitle),
           h(Btn, { onClick: () => setHistoryOpen(v => !v), title: TXT.history }, TXT.history + ' (' + String(threads.length) + ')'),
@@ -2123,31 +2137,17 @@ window.__ModuleLoader__.load({
         }
         setMainModelReader(readMainModel)
 
-        function createThreadForQuote(sessionId, requestId, quote) {
-          const existing = getThreads(sessionId).find(t => t.requestId === requestId)
-          if (existing) return existing
-          return createThread(sessionId, { quote, parentThreadId: null, requestId })
-        }
-
         // Open (or reveal) the panel in the session that owns the selection and
         // verify that it is actually on screen: the sidebar service can still be
         // mounting, the Session's store can be adopted a tick later, or the
-        // column can be collapsed. Verify over a few frames; if the right column
-        // still cannot show it, fall back to a floating window so the click
-        // always produces a visible follow-up.
+        // column can be collapsed. Always send the request through openTabIn so
+        // an already-open page receives the new params. A floating window is
+        // never opened from here: floating is reserved for the user's own
+        // drag-out or the explicit floating-window action.
         function openPanelFor(sessionId, params) {
           const requestId = params.requestId
-          const quote = params.quote
           let attempts = 0
-          let fallbackOpened = false
           const maxAttempts = 24
-          const finishWithFloat = () => {
-            if (fallbackOpened) return
-            fallbackOpened = true
-            console.warn('[dsh-followup] the right sidebar could not reveal the follow-up panel; opening a floating window instead')
-            const thread = createThreadForQuote(sessionId, requestId, quote)
-            if (thread) openFloat(sessionId, thread.id)
-          }
           const panelShown = () => {
             try {
               const nodes = document.querySelectorAll('[data-dsh-followup-session]')
@@ -2203,17 +2203,13 @@ window.__ModuleLoader__.load({
             if (found) {
               try {
                 const sidebar = found.sidebar
-                let hasTab = false
-                try {
-                  const tabs = typeof sidebar.tabsIn === 'function' ? sidebar.tabsIn(sessionId) : []
-                  hasTab = tabs.some(t => t.kind === TAB_KIND)
-                } catch { /* treat as not open */ }
-                if (!hasTab) {
+                const threadReady = getThreads(sessionId).some(t => t.requestId === requestId)
+                if (!threadReady) {
                   const mounted = sidebar.mounted && typeof sidebar.mounted.getSnapshot === 'function'
                     ? sidebar.mounted.getSnapshot()
                     : undefined
                   if (typeof sidebar.openTabIn === 'function') sidebar.openTabIn(sessionId, TAB_KIND, { params })
-                  else if (mounted === sessionId) sidebar.openTab(TAB_KIND, { params })
+                  else if (mounted === sessionId && typeof sidebar.openTab === 'function') sidebar.openTab(TAB_KIND, { params })
                 }
               } catch (error) {
                 console.warn('[dsh-followup] opening the follow-up panel failed:', error)
@@ -2225,7 +2221,7 @@ window.__ModuleLoader__.load({
               window.setTimeout(attempt, 70)
               return
             }
-            finishWithFloat()
+            console.warn('[dsh-followup] the right sidebar did not reveal the follow-up panel; the request is saved and will be shown when the panel is opened')
           }
           attempt()
         }
