@@ -1400,21 +1400,117 @@ window.__ModuleLoader__.load({
       const { win, catalog } = props
       const threads = useThreads(win.sessionId)
       const thread = threads.find(t => t.id === win.threadId) || null
-      const [geometry, setGeometry] = useState(() => ({ x: win.x, y: win.y, w: win.w, h: win.h }))
+      const cleanupRef = useRef(null)
+
+      function fitGeometry(x, y, w, h) {
+        const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
+        const vh = (typeof window !== 'undefined' && window.innerHeight) || 800
+        const width = Math.min(Math.max(FLOAT_MIN_W, w), Math.max(FLOAT_MIN_W, vw))
+        const height = Math.min(Math.max(FLOAT_MIN_H, h), Math.max(FLOAT_MIN_H, vh))
+        return {
+          x: clampNumber(x, 0, Math.max(0, vw - width)),
+          y: clampNumber(y, 0, Math.max(0, vh - height)),
+          w: width,
+          h: height,
+        }
+      }
+
+      const [geometry, setGeometry] = useState(() => fitGeometry(win.x, win.y, win.w, win.h))
 
       useEffect(() => {
-        setGeometry((prev) => (
-          prev.x === win.x && prev.y === win.y && prev.w === win.w && prev.h === win.h
-            ? prev
-            : { x: win.x, y: win.y, w: win.w, h: win.h }
-        ))
+        setGeometry((prev) => {
+          const next = fitGeometry(win.x, win.y, win.w, win.h)
+          return prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h ? prev : next
+        })
       }, [win.x, win.y, win.w, win.h])
 
       useEffect(() => {
         if (!thread) closeFloat(win.id)
       }, [thread, win.id])
 
+      useEffect(() => {
+        const onResize = () => {
+          setGeometry((prev) => {
+            const next = fitGeometry(prev.x, prev.y, prev.w, prev.h)
+            return prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h ? prev : next
+          })
+        }
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+      }, [])
+
+      useEffect(() => () => { if (cleanupRef.current) cleanupRef.current() }, [])
+
+      function beginGesture(event, mode) {
+        if (event.button !== undefined && event.button !== 0) return
+        if (mode === 'move' && event.target && typeof event.target.closest === 'function' && event.target.closest('button')) return
+        event.preventDefault()
+        event.stopPropagation()
+        focusFloat(win.id)
+        const start = {
+          px: event.clientX, py: event.clientY,
+          x: geometry.x, y: geometry.y, w: geometry.w, h: geometry.h,
+        }
+        let latest = { x: start.x, y: start.y, w: start.w, h: start.h }
+        const onMove = (ev) => {
+          const dx = ev.clientX - start.px
+          const dy = ev.clientY - start.py
+          const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
+          const vh = (typeof window !== 'undefined' && window.innerHeight) || 800
+          let x = start.x
+          let y = start.y
+          let w = start.w
+          let h = start.h
+          if (mode === 'move') {
+            x = clampNumber(start.x + dx, 0, Math.max(0, vw - w))
+            y = clampNumber(start.y + dy, 0, Math.max(0, vh - h))
+          } else {
+            if (mode.includes('e')) w = clampNumber(start.w + dx, FLOAT_MIN_W, Math.max(FLOAT_MIN_W, vw - start.x))
+            if (mode.includes('s')) h = clampNumber(start.h + dy, FLOAT_MIN_H, Math.max(FLOAT_MIN_H, vh - start.y))
+            if (mode.includes('w')) {
+              const right = start.x + start.w
+              x = clampNumber(start.x + dx, Math.min(0, right - FLOAT_MIN_W), right - FLOAT_MIN_W)
+              w = right - x
+            }
+            if (mode.includes('n')) {
+              const bottom = start.y + start.h
+              y = clampNumber(start.y + dy, Math.min(0, bottom - FLOAT_MIN_H), bottom - FLOAT_MIN_H)
+              h = bottom - y
+            }
+          }
+          latest = { x, y, w, h }
+          setGeometry((prev) => (prev.x === x && prev.y === y && prev.w === w && prev.h === h ? prev : latest))
+        }
+        const finish = () => {
+          document.removeEventListener('pointermove', onMove)
+          document.removeEventListener('pointerup', finish)
+          document.removeEventListener('pointercancel', finish)
+          cleanupRef.current = null
+          setGeometry(latest)
+          updateFloatGeometry(win.id, latest)
+        }
+        cleanupRef.current = () => {
+          document.removeEventListener('pointermove', onMove)
+          document.removeEventListener('pointerup', finish)
+          document.removeEventListener('pointercancel', finish)
+        }
+        document.addEventListener('pointermove', onMove)
+        document.addEventListener('pointerup', finish)
+        document.addEventListener('pointercancel', finish)
+      }
+
       if (!thread) return null
+
+      const handles = [
+        { mode: 'n', style: { top: 0, left: 12, right: 12, height: 6, cursor: 'ns-resize' } },
+        { mode: 's', style: { bottom: 0, left: 12, right: 12, height: 6, cursor: 'ns-resize' } },
+        { mode: 'e', style: { right: 0, top: 12, bottom: 12, width: 6, cursor: 'ew-resize' } },
+        { mode: 'w', style: { left: 0, top: 12, bottom: 12, width: 6, cursor: 'ew-resize' } },
+        { mode: 'nw', style: { left: 0, top: 0, width: 12, height: 12, cursor: 'nwse-resize' } },
+        { mode: 'ne', style: { right: 0, top: 0, width: 12, height: 12, cursor: 'nesw-resize' } },
+        { mode: 'sw', style: { left: 0, bottom: 0, width: 12, height: 12, cursor: 'nesw-resize' } },
+        { mode: 'se', style: { right: 0, bottom: 0, width: 12, height: 12, cursor: 'nwse-resize' } },
+      ]
 
       return h('section', {
         'data-dsh-followup-float': win.id,
@@ -1430,9 +1526,11 @@ window.__ModuleLoader__.load({
         h('header', {
           style: {
             display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px', flexShrink: 0,
-            borderBottom: '1px solid ' + C.border1, background: C.layer1, userSelect: 'none',
+            borderBottom: '1px solid ' + C.border1, background: C.layer1, userSelect: 'none', cursor: 'move',
           },
+          onPointerDown: (event) => { beginGesture(event, 'move') },
         },
+          h('span', { style: { color: C.text2, fontSize: 13, lineHeight: 1, flexShrink: 0 } }, '⠿'),
           h('div', {
             style: {
               flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600,
@@ -1442,7 +1540,7 @@ window.__ModuleLoader__.load({
           h(Btn, {
             onClick: () => closeFloat(win.id),
             title: TXT.close,
-            style: { padding: '1px 7px', fontSize: 11 },
+            style: { padding: '1px 7px', fontSize: 11, cursor: 'pointer' },
           }, '×'),
         ),
         h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
@@ -1458,6 +1556,13 @@ window.__ModuleLoader__.load({
             },
           }),
         ),
+        ...handles.map(handle => h('div', {
+          key: handle.mode,
+          'data-dsh-followup-resize': handle.mode,
+          'aria-hidden': true,
+          onPointerDown: (event) => { beginGesture(event, handle.mode) },
+          style: { position: 'absolute', zIndex: 30, touchAction: 'none', ...handle.style },
+        })),
       )
     }
 
