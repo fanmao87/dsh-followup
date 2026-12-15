@@ -7,8 +7,10 @@
  *    thread history (tree), model + reasoning-effort pickers, streaming answers,
  *    and nested follow-up (right-click a selection inside a panel message).
  *
- * Threads are stored per session in localStorage; the host API is stateless:
- * the main session context is always read live from the main session surface.
+ * Threads are stored per session in localStorage through a module-level store
+ * shared by every view (panel, floating windows, selection tools); the host
+ * API is stateless: the main session context is always read live from the
+ * main session surface.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-followup',
@@ -411,6 +413,426 @@ window.__ModuleLoader__.load({
       return clipText(oneLine, 48) || '…'
     }
 
+    // ── Model catalog (one shared store per page) ───────────────────────────
+    const catalogStore = {
+      state: { status: 'loading', groups: [], default: null, error: null, failures: [] },
+      promise: null,
+      listeners: new Set(),
+    }
+
+    function setCatalogState(state) {
+      catalogStore.state = state
+      for (const listener of Array.from(catalogStore.listeners)) {
+        try { listener() } catch (error) { console.warn('[dsh-followup] catalog listener failed:', error) }
+      }
+    }
+
+    function subscribeCatalog(listener) {
+      catalogStore.listeners.add(listener)
+      return () => { catalogStore.listeners.delete(listener) }
+    }
+
+    let mainModelReader = null
+    function setMainModelReader(reader) {
+      mainModelReader = reader
+    }
+
+    function getMainModel(sessionId) {
+      try { return mainModelReader ? mainModelReader(sessionId) : null } catch { return null }
+    }
+
+    function defaultModelSelection(sessionId) {
+      const flat = flattenCatalog(catalogStore.state.groups)
+      const cat = catalogStore.state
+      const main = getMainModel(sessionId)
+      const candidates = []
+      if (main) candidates.push(main)
+      if (cat && cat.default) candidates.push(cat.default)
+      for (const candidate of candidates) {
+        if (!candidate || typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') continue
+        const item = flat.find(x => x.provider === candidate.provider && x.model.id === candidate.model)
+        if (!item) continue
+        const effort = pickEffortFor(item.model, candidate.reasoningEffort)
+        return { provider: candidate.provider, model: candidate.model, ...(effort ? { reasoningEffort: effort } : {}) }
+      }
+      if (main && typeof main.provider === 'string' && main.provider && typeof main.model === 'string' && main.model) {
+        return { provider: main.provider, model: main.model, ...(main.reasoningEffort ? { reasoningEffort: main.reasoningEffort } : {}) }
+      }
+      if (flat.length > 0) {
+        const item = flat[0]
+        const effort = pickEffortFor(item.model, undefined)
+        return { provider: item.provider, model: item.model.id, ...(effort ? { reasoningEffort: effort } : {}) }
+      }
+      if (cat && cat.default && cat.default.provider && cat.default.model) return { ...cat.default }
+      return { provider: '', model: '' }
+    }
+
+    function resolveModelForSend(thread, sessionId) {
+      const model = thread && thread.model
+      if (model && typeof model.provider === 'string' && model.provider && typeof model.model === 'string' && model.model) {
+        return { provider: model.provider, model: model.model, ...(model.reasoningEffort ? { reasoningEffort: model.reasoningEffort } : {}) }
+      }
+      return defaultModelSelection(sessionId)
+    }
+
+    // ── Session thread store (shared by panel, floats and selection tools) ──
+    const sessions = new Map()
+    const flights = new Map()
+
+    function ensureSession(sessionId) {
+      const key = String(sessionId || '')
+      let entry = sessions.get(key)
+      if (!entry) {
+        entry = { threads: loadThreads(key), listeners: new Set() }
+        sessions.set(key, entry)
+      }
+      return entry
+    }
+
+    function getThreads(sessionId) {
+      return ensureSession(sessionId).threads
+    }
+
+    function subscribeThreads(sessionId, listener) {
+      const entry = ensureSession(sessionId)
+      entry.listeners.add(listener)
+      return () => { entry.listeners.delete(listener) }
+    }
+
+    function emitThreads(sessionId) {
+      const entry = sessions.get(String(sessionId || ''))
+      if (!entry) return
+      for (const listener of Array.from(entry.listeners)) {
+        try { listener() } catch (error) { console.warn('[dsh-followup] thread listener failed:', error) }
+      }
+    }
+
+    function mutateThreads(sessionId, updater) {
+      const key = String(sessionId || '')
+      const entry = ensureSession(key)
+      const prev = entry.threads
+      let next
+      try { next = updater(prev) } catch (error) {
+        console.warn('[dsh-followup] thread update failed:', error)
+        return false
+      }
+      if (!Array.isArray(next) || next === prev) return false
+      entry.threads = next
+      saveThreads(key, next)
+      const nextIds = new Set(next.map(t => t.id))
+      for (const thread of prev) {
+        if (!nextIds.has(thread.id)) abortThreadFlight(thread.id)
+      }
+      emitThreads(key)
+      return true
+    }
+
+    function useThreads(sessionId) {
+      const [threads, setThreads] = useState(() => getThreads(sessionId))
+      useEffect(() => {
+        setThreads(getThreads(sessionId))
+        return subscribeThreads(sessionId, () => setThreads(getThreads(sessionId)))
+      }, [sessionId])
+      return threads
+    }
+
+    function findThread(sessionId, threadId) {
+      return getThreads(sessionId).find(t => t.id === threadId) || null
+    }
+
+    function isThreadStreaming(threadId) {
+      return flights.has(threadId)
+    }
+
+    function abortThreadFlight(threadId) {
+      const flight = flights.get(threadId)
+      if (!flight) return
+      try { flight.controller.abort() } catch { /* ignore */ }
+    }
+
+    function stopThread(threadId) {
+      abortThreadFlight(threadId)
+    }
+
+    function makeThread(sessionId, quote, parentThreadId, requestId, baseModel) {
+      const now = Date.now()
+      let model = { provider: '', model: '' }
+      if (baseModel && typeof baseModel.provider === 'string' && baseModel.provider && typeof baseModel.model === 'string' && baseModel.model) {
+        model = normalizeStoredModel(baseModel)
+      } else {
+        model = normalizeStoredModel(defaultModelSelection(sessionId))
+      }
+      return {
+        id: uid(),
+        sessionId,
+        parentThreadId: parentThreadId || null,
+        requestId: requestId || null,
+        quote: clipText(quote || '', MAX_QUOTE_CHARS),
+        model,
+        messages: [],
+        createdAt: now,
+        updatedAt: now,
+      }
+    }
+
+    function createThread(sessionId, options) {
+      const opts = options || {}
+      const quote = clipText(typeof opts.quote === 'string' ? opts.quote : '', MAX_QUOTE_CHARS)
+      if (!quote.trim()) return null
+      if (opts.requestId) {
+        const existing = getThreads(sessionId).find(t => t.requestId === opts.requestId)
+        if (existing) return existing
+      }
+      const parent = opts.parentThreadId ? findThread(sessionId, opts.parentThreadId) : null
+      let base = opts.model
+      if (!base && parent && parent.model && parent.model.provider && parent.model.model) base = { ...parent.model }
+      const thread = makeThread(sessionId, quote, parent ? parent.id : null, opts.requestId || null, base)
+      mutateThreads(sessionId, prev => limitThreads([...prev, thread]))
+      return thread
+    }
+
+    function ancestorChainOf(sessionId, thread) {
+      const byId = new Map(getThreads(sessionId).map(t => [t.id, t]))
+      const chain = []
+      const seen = new Set([thread.id])
+      let current = thread
+      while (current && current.parentThreadId && chain.length < 8) {
+        const parent = byId.get(current.parentThreadId)
+        if (!parent || seen.has(parent.id)) break
+        seen.add(parent.id)
+        chain.unshift({ quote: parent.quote || '', messages: pickHistory(parent.messages) })
+        current = parent
+      }
+      return chain
+    }
+
+    function fillMissingModels() {
+      if (catalogStore.state.status !== 'ready') return
+      for (const [sessionId] of Array.from(sessions.entries())) {
+        const current = ensureSession(sessionId).threads
+        let changed = false
+        const fallback = defaultModelSelection(sessionId)
+        const next = current.map((thread) => {
+          if (thread.model && thread.model.provider && thread.model.model) return thread
+          changed = true
+          return { ...thread, model: { ...fallback } }
+        })
+        if (changed) mutateThreads(sessionId, () => next)
+      }
+    }
+
+    function removeThread(sessionId, threadId) {
+      const ids = new Set([threadId])
+      let changed = true
+      while (changed) {
+        changed = false
+        for (const thread of getThreads(sessionId)) {
+          if (thread.parentThreadId && ids.has(thread.parentThreadId) && !ids.has(thread.id)) {
+            ids.add(thread.id)
+            changed = true
+          }
+        }
+      }
+      for (const id of ids) abortThreadFlight(id)
+      mutateThreads(sessionId, prev => prev.filter(t => !ids.has(t.id)))
+      return ids
+    }
+
+    function sendQuestion(sessionId, threadId, rawQuestion) {
+      const question = String(rawQuestion == null ? '' : rawQuestion).trim()
+      if (!question) return 'empty'
+      if (flights.has(threadId)) return 'busy'
+      const thread = findThread(sessionId, threadId)
+      if (!thread) return 'missing'
+      const model = resolveModelForSend(thread, sessionId)
+      if (!model.provider || !model.model) return 'no-model'
+      const ancestors = ancestorChainOf(sessionId, thread)
+      const history = pickHistory(thread.messages)
+      const controller = new AbortController()
+      flights.set(threadId, { controller, sessionId })
+
+      const userMsg = { role: 'user', text: question, createdAt: Date.now() }
+      const assistantMsg = { role: 'assistant', text: '', status: 'streaming', modelUsed: { ...model }, createdAt: Date.now() }
+      mutateThreads(sessionId, prev => prev.map(t => t.id === threadId
+        ? { ...t, model, messages: [...t.messages, userMsg, assistantMsg], updatedAt: Date.now() }
+        : t))
+
+      const settle = (status, errorMessage) => {
+        mutateThreads(sessionId, prev => prev.map((t) => {
+          if (t.id !== threadId) return t
+          const messages = t.messages.slice()
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            if (messages[i].role === 'assistant' && messages[i].status === 'streaming') {
+              messages[i] = {
+                ...messages[i], status,
+                ...(errorMessage ? { error: errorMessage } : {}),
+                finishedAt: Date.now(),
+              }
+              break
+            }
+          }
+          return { ...t, messages, updatedAt: Date.now() }
+        }))
+      }
+
+      const append = (text) => {
+        mutateThreads(sessionId, prev => prev.map((t) => {
+          if (t.id !== threadId) return t
+          const messages = t.messages.slice()
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            if (messages[i].role === 'assistant' && messages[i].status === 'streaming') {
+              messages[i] = { ...messages[i], text: (messages[i].text || '') + text }
+              break
+            }
+          }
+          return { ...t, messages, updatedAt: Date.now() }
+        }))
+      }
+
+      let terminal = false
+      const handleLine = (line) => {
+        if (terminal) return
+        let event
+        try { event = JSON.parse(line) } catch { return }
+        if (!event || typeof event !== 'object') return
+        if (event.type === 'delta' && typeof event.text === 'string' && event.text !== '') {
+          append(event.text)
+        } else if (event.type === 'done') {
+          terminal = true
+          settle('done')
+        } else if (event.type === 'aborted') {
+          terminal = true
+          settle('stopped')
+        } else if (event.type === 'error') {
+          terminal = true
+          settle('error', typeof event.message === 'string' && event.message !== '' ? event.message : TXT.error)
+        }
+      }
+
+      ;(async () => {
+        try {
+          const response = await fetch('/followup/api/ask', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              sessionId,
+              quote: thread.quote || '',
+              question,
+              model,
+              history,
+              ancestorThreads: ancestors,
+              locale: LANG_CODE,
+            }),
+            signal: controller.signal,
+          })
+          if (!response.ok) {
+            let message = 'HTTP ' + String(response.status)
+            try {
+              const data = await response.json()
+              if (data && data.error && typeof data.error.message === 'string' && data.error.message) message = data.error.message
+            } catch { /* keep HTTP status */ }
+            throw new Error(message)
+          }
+          if (!response.body || typeof response.body.getReader !== 'function') {
+            const text = await response.text()
+            for (const line of text.split('\n')) {
+              const trimmed = line.trim()
+              if (trimmed) handleLine(trimmed)
+            }
+          } else {
+            const reader = response.body.getReader()
+            const decoder = new TextDecoder()
+            let buffer = ''
+            for (;;) {
+              const chunk = await reader.read()
+              if (chunk.done) break
+              buffer += decoder.decode(chunk.value, { stream: true })
+              let index
+              while ((index = buffer.indexOf('\n')) >= 0) {
+                const line = buffer.slice(0, index).trim()
+                buffer = buffer.slice(index + 1)
+                if (line) handleLine(line)
+              }
+            }
+            buffer += decoder.decode()
+            if (buffer.trim()) handleLine(buffer.trim())
+          }
+          if (!terminal) {
+            if (controller.signal.aborted) settle('stopped')
+            else settle('error', TXT.streamInterrupted)
+          }
+        } catch (error) {
+          if (!terminal) {
+            if (controller.signal.aborted || (error && error.name === 'AbortError')) settle('stopped')
+            else settle('error', messageOf(error))
+          }
+        } finally {
+          const current = flights.get(threadId)
+          if (current && current.controller === controller) {
+            flights.delete(threadId)
+            emitThreads(sessionId)
+          }
+        }
+      })()
+
+      return 'sent'
+    }
+
+    function retryThread(sessionId, threadId) {
+      const thread = findThread(sessionId, threadId)
+      if (!thread || flights.has(threadId)) return false
+      const messages = thread.messages.slice()
+      const last = messages[messages.length - 1]
+      if (!last || last.role !== 'assistant' || (last.status !== 'error' && last.status !== 'stopped')) return false
+      messages.pop()
+      let userIndex = -1
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i].role === 'user') { userIndex = i; break }
+      }
+      if (userIndex < 0) return false
+      const model = resolveModelForSend(thread, sessionId)
+      if (!model.provider || !model.model) return false
+      const question = messages[userIndex].text
+      messages.splice(userIndex, 1)
+      mutateThreads(sessionId, prev => prev.map(t => t.id === threadId ? { ...t, messages } : t))
+      return sendQuestion(sessionId, threadId, question) === 'sent'
+    }
+
+    function selectThreadModel(sessionId, threadId, key) {
+      const item = flattenCatalog(catalogStore.state.groups).find(x => x.key === key)
+      if (!item) return
+      const effort = pickEffortFor(item.model, undefined)
+      mutateThreads(sessionId, prev => prev.map(t => t.id === threadId
+        ? { ...t, model: { provider: item.provider, model: item.model.id, ...(effort ? { reasoningEffort: effort } : {}) } }
+        : t))
+    }
+
+    function selectThreadEffort(sessionId, threadId, value) {
+      const thread = findThread(sessionId, threadId)
+      if (!thread) return
+      const nextModel = { provider: thread.model.provider, model: thread.model.model }
+      if (value) nextModel.reasoningEffort = value
+      mutateThreads(sessionId, prev => prev.map(t => t.id === threadId ? { ...t, model: nextModel } : t))
+    }
+
+    function installStorageSync() {
+      if (installStorageSync.installed) return () => {}
+      installStorageSync.installed = true
+      const onStorage = (event) => {
+        if (typeof event.key !== 'string' || !event.key.startsWith(STORAGE_PREFIX)) return
+        const sessionId = event.key.slice(STORAGE_PREFIX.length)
+        const entry = sessions.get(sessionId)
+        if (!entry) return
+        entry.threads = loadThreads(sessionId)
+        emitThreads(sessionId)
+      }
+      window.addEventListener('storage', onStorage)
+      return () => {
+        window.removeEventListener('storage', onStorage)
+        installStorageSync.installed = false
+      }
+    }
+
     // ── Shared UI pieces ────────────────────────────────────────────────────
     function Btn(props) {
       const [hover, setHover] = useState(false)
@@ -466,11 +888,22 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // ── Catalog fetch (one shared promise per page) ─────────────────────────
-    let catalogPromise = null
+    function useCatalog() {
+      const [state, setState] = useState(catalogStore.state)
+      useEffect(() => {
+        const sync = () => setState(catalogStore.state)
+        const off = subscribeCatalog(sync)
+        if (catalogStore.state.status === 'ready') fillMissingModels()
+        else loadCatalog().catch(() => {})
+        sync()
+        return off
+      }, [])
+      return state
+    }
+
     function loadCatalog() {
-      if (catalogPromise === null) {
-        catalogPromise = fetch('/followup/api/catalog', {
+      if (catalogStore.promise === null) {
+        catalogStore.promise = fetch('/followup/api/catalog', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: '{}',
@@ -484,51 +917,41 @@ window.__ModuleLoader__.load({
             throw new Error(message)
           }
           return data.value || {}
+        }).then((value) => {
+          setCatalogState({
+            status: 'ready',
+            groups: Array.isArray(value.groups) ? value.groups : [],
+            default: value.default || null,
+            error: null,
+            failures: Array.isArray(value.failures) ? value.failures : [],
+          })
+          fillMissingModels()
+          return value
+        }).catch((error) => {
+          setCatalogState({ status: 'error', groups: [], default: null, error: messageOf(error), failures: [] })
+          catalogStore.promise = null
+          throw error
         })
-        catalogPromise.catch(() => { catalogPromise = null })
       }
-      return catalogPromise
+      return catalogStore.promise
     }
 
-    // ── The panel ───────────────────────────────────────────────────────────
-    function Panel(props) {
-      const { sessionId, params, revision, visible, opener, readMainModel } = props
-
-      const [threads, setThreads] = useState(() => loadThreads(sessionId))
-      const threadsRef = useRef(threads)
-      const [activeId, setActiveId] = useState(() => {
-        const list = loadThreads(sessionId)
-        return list.length ? pickLatestThreadId(list) : null
-      })
-      const [historyOpen, setHistoryOpen] = useState(false)
+    // ── One follow-up thread view (panel body and, later, floating windows) ──
+    function ThreadView(props) {
+      const { sessionId, thread, threads, catalog, onNavigate } = props
       const [composer, setComposer] = useState('')
-      const [inFlight, setInFlight] = useState(null)
-      const flightRef = useRef(null)
-      const [catalog, setCatalog] = useState({ status: 'loading', groups: [], default: null, error: null, failures: [] })
       const [menu, setMenu] = useState(null)
       const [notice, setNotice] = useState('')
-      const processedRef = useRef(new Set())
       const messagesRef = useRef(null)
       const composerRef = useRef(null)
       const menuRef = useRef(null)
-      const mountedRef = useRef(true)
       const noticeTimerRef = useRef(null)
+      const mountedRef = useRef(true)
 
       const flatModels = useMemo(() => flattenCatalog(catalog.groups), [catalog.groups])
-      const mainModel = useMemo(() => {
-        try { return readMainModel(sessionId) } catch { return null }
-      }, [readMainModel, sessionId])
-
-      const catalogRef = useRef(catalog)
-      catalogRef.current = catalog
-      const flatModelsRef = useRef(flatModels)
-      flatModelsRef.current = flatModels
-      const mainModelRef = useRef(mainModel)
-      mainModelRef.current = mainModel
-
-      const active = useMemo(() => threads.find(t => t.id === activeId) || null, [threads, activeId])
-      const activeMessages = active ? active.messages : []
-      const lastMessage = activeMessages.length ? activeMessages[activeMessages.length - 1] : null
+      const messages = thread.messages
+      const lastMessage = messages.length ? messages[messages.length - 1] : null
+      const parentThread = thread.parentThreadId ? threads.find(t => t.id === thread.parentThreadId) || null : null
 
       function showNotice(text) {
         setNotice(text)
@@ -538,166 +961,19 @@ window.__ModuleLoader__.load({
         }, 3200)
       }
 
-      function modelSelectionForDefault() {
-        const flat = flatModelsRef.current || []
-        const cat = catalogRef.current
-        const main = mainModelRef.current
-        const candidates = []
-        if (main) candidates.push(main)
-        if (cat && cat.default) candidates.push(cat.default)
-        for (const candidate of candidates) {
-          if (!candidate || typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') continue
-          const item = flat.find(x => x.provider === candidate.provider && x.model.id === candidate.model)
-          if (!item) continue
-          const effort = pickEffortFor(item.model, candidate.reasoningEffort)
-          return { provider: candidate.provider, model: candidate.model, ...(effort ? { reasoningEffort: effort } : {}) }
-        }
-        if (main && typeof main.provider === 'string' && main.provider && typeof main.model === 'string' && main.model) {
-          return { provider: main.provider, model: main.model, ...(main.reasoningEffort ? { reasoningEffort: main.reasoningEffort } : {}) }
-        }
-        if (flat.length > 0) {
-          const item = flat[0]
-          const effort = pickEffortFor(item.model, undefined)
-          return { provider: item.provider, model: item.model.id, ...(effort ? { reasoningEffort: effort } : {}) }
-        }
-        if (cat && cat.default && cat.default.provider && cat.default.model) return { ...cat.default }
-        return { provider: '', model: '' }
-      }
-
-      function resolveModelForSend(thread) {
-        const model = thread && thread.model
-        if (model && typeof model.provider === 'string' && model.provider && typeof model.model === 'string' && model.model) {
-          return { provider: model.provider, model: model.model, ...(model.reasoningEffort ? { reasoningEffort: model.reasoningEffort } : {}) }
-        }
-        return modelSelectionForDefault()
-      }
-
-      function mutateThreads(fn) {
-        const prev = threadsRef.current
-        let next
-        try {
-          next = fn(prev)
-        } catch (error) {
-          console.warn('[dsh-followup] thread update failed:', error)
-          return
-        }
-        if (!Array.isArray(next) || next === prev) return
-        threadsRef.current = next
-        setThreads(next)
-        saveThreads(sessionId, next)
-      }
-
-      function makeThread(quote, parentThreadId, requestId, model) {
-        const now = Date.now()
-        return {
-          id: uid(),
-          sessionId,
-          parentThreadId: parentThreadId || null,
-          requestId: requestId || null,
-          quote: clipText(quote || '', MAX_QUOTE_CHARS),
-          model: model || modelSelectionForDefault(),
-          messages: [],
-          createdAt: now,
-          updatedAt: now,
-        }
-      }
-
-      function ancestorChainOf(thread) {
-        const byId = new Map(threadsRef.current.map(t => [t.id, t]))
-        const chain = []
-        const seen = new Set([thread.id])
-        let current = thread
-        while (current && current.parentThreadId && chain.length < 8) {
-          const parent = byId.get(current.parentThreadId)
-          if (!parent || seen.has(parent.id)) break
-          seen.add(parent.id)
-          chain.unshift({ quote: parent.quote || '', messages: pickHistory(parent.messages) })
-          current = parent
-        }
-        return chain
-      }
-
-      // Catalog load once.
-      useEffect(() => {
-        let alive = true
-        loadCatalog().then((value) => {
-          if (!alive) return
-          setCatalog({
-            status: 'ready',
-            groups: Array.isArray(value.groups) ? value.groups : [],
-            default: value.default || null,
-            error: null,
-            failures: Array.isArray(value.failures) ? value.failures : [],
-          })
-        }).catch((error) => {
-          if (!alive) return
-          setCatalog({ status: 'error', groups: [], default: null, error: messageOf(error), failures: [] })
-        })
-        return () => { alive = false }
-      }, [])
-
-      // Fill models for threads created before the catalog arrived.
-      useEffect(() => {
-        if (catalog.status !== 'ready') return
-        mutateThreads(prev => {
-          let changed = false
-          const fallback = modelSelectionForDefault()
-          const next = prev.map((thread) => {
-            if (thread.model && thread.model.provider && thread.model.model) return thread
-            changed = true
-            return { ...thread, model: { ...fallback } }
-          })
-          return changed ? next : prev
-        })
-      }, [catalog.status, flatModels])
-
-      // Unmount: abort an in-flight request.
       useEffect(() => {
         mountedRef.current = true
         return () => {
           mountedRef.current = false
           if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
-          const flight = flightRef.current
-          if (flight && flight.controller) {
-            try { flight.controller.abort() } catch { /* ignore */ }
-          }
-          flightRef.current = null
         }
       }, [])
 
-      // A new 「追问」 request arrives through navigation.params.
-      useEffect(() => {
-        const payload = params !== null && typeof params === 'object' ? params : null
-        if (!payload) return
-        const quote = typeof payload.quote === 'string' ? payload.quote : ''
-        if (quote.trim() === '') return
-        const requestId = typeof payload.requestId === 'string' && payload.requestId !== ''
-          ? payload.requestId
-          : 'rev:' + String(revision) + ':' + quote.slice(0, 80)
-        if (processedRef.current.has(requestId)) return
-        processedRef.current.add(requestId)
-        const existing = threadsRef.current.find(t => t.requestId === requestId)
-        if (existing) {
-          setActiveId(existing.id)
-          setHistoryOpen(false)
-          return
-        }
-        const thread = makeThread(quote, null, requestId)
-        mutateThreads(prev => limitThreads([...prev, thread]))
-        setActiveId(thread.id)
-        setHistoryOpen(false)
-        requestAnimationFrame(() => {
-          try { if (composerRef.current) composerRef.current.focus() } catch { /* ignore */ }
-        })
-      }, [params, revision])
-
-      // Auto scroll the transcript on new content.
       useEffect(() => {
         const el = messagesRef.current
         if (el) el.scrollTop = el.scrollHeight
-      }, [activeId, activeMessages.length, lastMessage ? (lastMessage.text || '').length : 0, visible])
+      }, [thread.id, messages.length, lastMessage ? (lastMessage.text || '').length : 0])
 
-      // Close the nested context menu on outside interaction / Escape / scroll.
       useEffect(() => {
         if (!menu) return undefined
         const onPointerDown = (event) => {
@@ -720,240 +996,14 @@ window.__ModuleLoader__.load({
         }
       }, [menu])
 
-      // ── Thread actions ────────────────────────────────────────────────────
-      function deleteThread(threadId) {
-        const ids = new Set([threadId])
-        let changed = true
-        while (changed) {
-          changed = false
-          for (const thread of threadsRef.current) {
-            if (thread.parentThreadId && ids.has(thread.parentThreadId) && !ids.has(thread.id)) {
-              ids.add(thread.id)
-              changed = true
-            }
-          }
-        }
-        const flight = flightRef.current
-        if (flight && ids.has(flight.threadId)) {
-          try { flight.controller.abort() } catch { /* ignore */ }
-        }
-        mutateThreads(prev => prev.filter(t => !ids.has(t.id)))
-        if (activeId && ids.has(activeId)) {
-          const remaining = threadsRef.current
-          setActiveId(remaining.length ? pickLatestThreadId(remaining) : null)
-        }
-        if (menu && menu.threadId && ids.has(menu.threadId)) setMenu(null)
-      }
-
-      function followQuote(parentThreadId, rawText) {
-        const quote = clipText(String(rawText || ''), MAX_QUOTE_CHARS)
-        if (quote.trim() === '') return
-        const parent = threadsRef.current.find(t => t.id === parentThreadId)
-        const baseModel = parent && parent.model && parent.model.provider && parent.model.model
-          ? { ...parent.model }
-          : modelSelectionForDefault()
-        const thread = makeThread(quote, parent ? parent.id : null, null, baseModel)
-        mutateThreads(prev => limitThreads([...prev, thread]))
-        setActiveId(thread.id)
-        setHistoryOpen(false)
-        setMenu(null)
-        setComposer('')
-        try { window.getSelection()?.removeAllRanges() } catch { /* ignore */ }
-        requestAnimationFrame(() => {
-          try { if (composerRef.current) composerRef.current.focus() } catch { /* ignore */ }
-        })
-      }
-
-      async function sendQuestion(threadId, rawQuestion) {
-        const question = String(rawQuestion == null ? '' : rawQuestion).trim()
-        if (!question) return
-        if (flightRef.current) { showNotice(TXT.busy); return }
-        const thread = threadsRef.current.find(t => t.id === threadId)
-        if (!thread) return
-        const model = resolveModelForSend(thread)
-        if (!model.provider || !model.model) { showNotice(TXT.modelUnavailable); return }
-        const ancestors = ancestorChainOf(thread)
-        const history = pickHistory(thread.messages)
-        const controller = new AbortController()
-        flightRef.current = { threadId, controller }
-        setInFlight({ threadId })
-        setNotice('')
-
-        const userMsg = { role: 'user', text: question, createdAt: Date.now() }
-        const assistantMsg = { role: 'assistant', text: '', status: 'streaming', modelUsed: { ...model }, createdAt: Date.now() }
-        mutateThreads(prev => prev.map(t => t.id === threadId
-          ? { ...t, model, messages: [...t.messages, userMsg, assistantMsg], updatedAt: Date.now() }
-          : t))
-
-        const settle = (status, errorMessage) => {
-          mutateThreads(prev => prev.map((t) => {
-            if (t.id !== threadId) return t
-            const messages = t.messages.slice()
-            for (let i = messages.length - 1; i >= 0; i -= 1) {
-              if (messages[i].role === 'assistant' && messages[i].status === 'streaming') {
-                messages[i] = {
-                  ...messages[i], status,
-                  ...(errorMessage ? { error: errorMessage } : {}),
-                  finishedAt: Date.now(),
-                }
-                break
-              }
-            }
-            return { ...t, messages, updatedAt: Date.now() }
-          }))
-        }
-
-        const append = (text) => {
-          mutateThreads(prev => prev.map((t) => {
-            if (t.id !== threadId) return t
-            const messages = t.messages.slice()
-            for (let i = messages.length - 1; i >= 0; i -= 1) {
-              if (messages[i].role === 'assistant' && messages[i].status === 'streaming') {
-                messages[i] = { ...messages[i], text: (messages[i].text || '') + text }
-                break
-              }
-            }
-            return { ...t, messages, updatedAt: Date.now() }
-          }))
-        }
-
-        let terminal = false
-        const handleLine = (line) => {
-          if (terminal) return
-          let event
-          try { event = JSON.parse(line) } catch { return }
-          if (!event || typeof event !== 'object') return
-          if (event.type === 'delta' && typeof event.text === 'string' && event.text !== '') {
-            append(event.text)
-          } else if (event.type === 'done') {
-            terminal = true
-            settle('done')
-          } else if (event.type === 'aborted') {
-            terminal = true
-            settle('stopped')
-          } else if (event.type === 'error') {
-            terminal = true
-            settle('error', typeof event.message === 'string' && event.message !== '' ? event.message : TXT.error)
-          }
-        }
-
-        try {
-          const response = await fetch('/followup/api/ask', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              sessionId,
-              quote: thread.quote || '',
-              question,
-              model,
-              history,
-              ancestorThreads: ancestors,
-              locale: LANG_CODE,
-            }),
-            signal: controller.signal,
-          })
-          if (!response.ok) {
-            let message = 'HTTP ' + String(response.status)
-            try {
-              const data = await response.json()
-              if (data && data.error && typeof data.error.message === 'string' && data.error.message) message = data.error.message
-            } catch { /* keep HTTP status */ }
-            throw new Error(message)
-          }
-          if (!response.body || typeof response.body.getReader !== 'function') {
-            const text = await response.text()
-            for (const line of text.split('\n')) {
-              const trimmed = line.trim()
-              if (trimmed) handleLine(trimmed)
-            }
-          } else {
-            const reader = response.body.getReader()
-            const decoder = new TextDecoder()
-            let buffer = ''
-            for (;;) {
-              const chunk = await reader.read()
-              if (chunk.done) break
-              buffer += decoder.decode(chunk.value, { stream: true })
-              let index
-              while ((index = buffer.indexOf('\n')) >= 0) {
-                const line = buffer.slice(0, index).trim()
-                buffer = buffer.slice(index + 1)
-                if (line) handleLine(line)
-              }
-            }
-            buffer += decoder.decode()
-            if (buffer.trim()) handleLine(buffer.trim())
-          }
-          if (!terminal) {
-            if (controller.signal.aborted) settle('stopped')
-            else settle('error', TXT.streamInterrupted)
-          }
-        } catch (error) {
-          if (terminal) { /* already settled */ }
-          else if (controller.signal.aborted || (error && error.name === 'AbortError')) settle('stopped')
-          else settle('error', messageOf(error))
-        } finally {
-          if (flightRef.current && flightRef.current.controller === controller) {
-            flightRef.current = null
-            if (mountedRef.current) setInFlight(null)
-          }
-        }
-      }
-
-      function stopStream() {
-        const flight = flightRef.current
-        if (!flight) return
-        try { flight.controller.abort() } catch { /* ignore */ }
-      }
-
       function submit() {
-        if (!active) return
         const text = composer.trim()
         if (!text) return
-        if (flightRef.current) { showNotice(TXT.busy); return }
-        const thread = threadsRef.current.find(t => t.id === active.id)
-        if (!thread) return
-        const model = resolveModelForSend(thread)
-        if (!model.provider || !model.model) { showNotice(TXT.modelUnavailable); return }
-        setComposer('')
-        sendQuestion(thread.id, text)
-      }
-
-      function retryThread(threadId) {
-        const thread = threadsRef.current.find(t => t.id === threadId)
-        if (!thread || flightRef.current) return
-        const messages = thread.messages.slice()
-        const last = messages[messages.length - 1]
-        if (!last || last.role !== 'assistant' || (last.status !== 'error' && last.status !== 'stopped')) return
-        messages.pop()
-        let userIndex = -1
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-          if (messages[i].role === 'user') { userIndex = i; break }
-        }
-        if (userIndex < 0) return
-        const model = resolveModelForSend(thread)
-        if (!model.provider || !model.model) { showNotice(TXT.modelUnavailable); return }
-        const question = messages[userIndex].text
-        messages.splice(userIndex, 1)
-        mutateThreads(prev => prev.map(t => t.id === threadId ? { ...t, messages } : t))
-        sendQuestion(threadId, question)
-      }
-
-      function selectModel(threadId, key) {
-        const item = flatModelsRef.current.find(x => x.key === key)
-        if (!item) return
-        const effort = pickEffortFor(item.model, undefined)
-        mutateThreads(prev => prev.map(t => t.id === threadId
-          ? { ...t, model: { provider: item.provider, model: item.model.id, ...(effort ? { reasoningEffort: effort } : {}) } }
-          : t))
-      }
-
-      function selectEffort(threadId, value) {
-        const thread = threadsRef.current.find(t => t.id === threadId)
-        if (!thread) return
-        const nextModel = { provider: thread.model.provider, model: thread.model.model }
-        if (value) nextModel.reasoningEffort = value
-        mutateThreads(prev => prev.map(t => t.id === threadId ? { ...t, model: nextModel } : t))
+        if (isThreadStreaming(thread.id)) { showNotice(TXT.busy); return }
+        const status = sendQuestion(sessionId, thread.id, text)
+        if (status === 'sent') setComposer('')
+        else if (status === 'busy') showNotice(TXT.busy)
+        else if (status === 'no-model') showNotice(TXT.modelUnavailable)
       }
 
       function onComposerKey(event) {
@@ -964,8 +1014,18 @@ window.__ModuleLoader__.load({
         submit()
       }
 
+      function followQuote(parentThreadId, rawText) {
+        const child = createThread(sessionId, { quote: rawText, parentThreadId })
+        if (!child) return
+        setMenu(null)
+        try { window.getSelection()?.removeAllRanges() } catch { /* ignore */ }
+        if (typeof onNavigate === 'function') onNavigate(child.id)
+        requestAnimationFrame(() => {
+          try { if (composerRef.current) composerRef.current.focus() } catch { /* ignore */ }
+        })
+      }
+
       function handleMessagesContextMenu(event) {
-        if (!active) return
         const container = messagesRef.current
         if (!container) return
         const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
@@ -984,19 +1044,16 @@ window.__ModuleLoader__.load({
           x: event.clientX,
           y: event.clientY,
           text: clipText(text, MAX_QUOTE_CHARS),
-          threadId: active.id,
+          threadId: thread.id,
         })
       }
 
-      // ── Rendering ─────────────────────────────────────────────────────────
-      const rows = historyOpen ? buildThreadTree(threads) : []
-      const parentThread = active && active.parentThreadId ? threads.find(t => t.id === active.parentThreadId) : null
-      const streamingHere = !!(inFlight && active && inFlight.threadId === active.id)
-      const busy = !!inFlight
-      const currentKey = active && active.model && active.model.provider
-        ? active.model.provider + '\u0001' + active.model.model
+      const streamingHere = isThreadStreaming(thread.id)
+      const busy = streamingHere
+      const currentKey = thread.model && thread.model.provider
+        ? thread.model.provider + '\u0001' + thread.model.model
         : ''
-      const currentModelItem = active ? flatModels.find(x => x.key === currentKey) || null : null
+      const currentModelItem = flatModels.find(x => x.key === currentKey) || null
       const efforts = currentModelItem && currentModelItem.model.reasoning && Array.isArray(currentModelItem.model.reasoning.efforts)
         ? currentModelItem.model.reasoning.efforts
         : []
@@ -1006,24 +1063,9 @@ window.__ModuleLoader__.load({
           ? catalog.failures.map(f => f.message || f.name || 'error').join('; ')
           : ''
 
-      const historyRows = rows.map(row => h('div', { key: row.thread.id, style: { ...S.historyRow, paddingLeft: 2 + row.depth * 12 } },
-        h('button', {
-          type: 'button',
-          title: row.thread.quote || '',
-          onClick: () => { setActiveId(row.thread.id); setHistoryOpen(false); setMenu(null) },
-          style: {
-            flex: 1, minWidth: 0, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            border: '1px solid ' + (row.thread.id === activeId ? C.border2 : 'transparent'),
-            background: row.thread.id === activeId ? C.layer2 : 'transparent', color: C.text,
-            borderRadius: 6, padding: '4px 6px', cursor: 'pointer', font: 'inherit', fontSize: 12,
-          },
-        }, (row.depth > 0 ? '↳ ' : '') + threadLabel(row.thread)),
-        h(Btn, { onClick: () => deleteThread(row.thread.id), title: TXT.deleteTip, style: { padding: '1px 6px', fontSize: 11 } }, '×'),
-      ))
-
-      const messageNodes = active ? active.messages.map((message, index) => {
+      const messageNodes = messages.map((message, index) => {
         const isAssistant = message.role === 'assistant'
-        const isLast = index === active.messages.length - 1
+        const isLast = index === messages.length - 1
         const text = message.text || (message.status === 'streaming' ? '…' : TXT.emptyAnswer)
         const streaming = isAssistant && message.status === 'streaming'
         const meta = isAssistant ? modelMetaOf(message.modelUsed, flatModels) : ''
@@ -1040,18 +1082,18 @@ window.__ModuleLoader__.load({
                 (message.status === 'error' && isLast)
                   ? h('div', null,
                       h('div', { style: S.error }, message.error || TXT.error),
-                      h(Btn, { onClick: () => retryThread(active.id), style: { marginTop: 4, padding: '2px 8px', fontSize: 12 } }, TXT.retry))
+                      h(Btn, { onClick: () => retryThread(sessionId, thread.id), style: { marginTop: 4, padding: '2px 8px', fontSize: 12 } }, TXT.retry))
                   : null,
                 (message.status === 'stopped' && isLast && message.text && message.text.trim() !== '')
-                  ? h('div', null, h(Btn, { onClick: () => retryThread(active.id), style: { marginTop: 4, padding: '2px 8px', fontSize: 12 } }, TXT.retry))
+                  ? h('div', null, h(Btn, { onClick: () => retryThread(sessionId, thread.id), style: { marginTop: 4, padding: '2px 8px', fontSize: 12 } }, TXT.retry))
                   : null)
             : null,
         )
-      }) : null
+      })
 
       const modelOptions = []
       if (currentKey && !currentModelItem) {
-        const label = (active.model.provider || '?') + ' / ' + (active.model.model || '?') + TXT.staleModel
+        const label = (thread.model.provider || '?') + ' / ' + (thread.model.model || '?') + TXT.staleModel
         modelOptions.push(h('option', { key: currentKey, value: currentKey }, label))
       }
       if (catalog.status === 'loading' && flatModels.length === 0) {
@@ -1079,8 +1121,8 @@ window.__ModuleLoader__.load({
       }
       const effortValue = efforts.length === 0
         ? '__none__'
-        : (active && active.model && active.model.reasoningEffort && efforts.some(e => e.id === active.model.reasoningEffort)
-            ? active.model.reasoningEffort : '')
+        : (thread.model && thread.model.reasoningEffort && efforts.some(e => e.id === thread.model.reasoningEffort)
+            ? thread.model.reasoningEffort : '')
 
       const menuNode = menu ? (() => {
         const width = 150
@@ -1114,6 +1156,148 @@ window.__ModuleLoader__.load({
         )
       })() : null
 
+      return h('div', { style: S.threadWrap },
+        h('div', { style: S.threadHead },
+          parentThread
+            ? h('div', { style: { marginBottom: 4 } },
+                h(Btn, { onClick: () => { if (typeof onNavigate === 'function') onNavigate(parentThread.id); setMenu(null) } }, '↑ ' + TXT.parent))
+            : null,
+          h('div', { style: S.quote },
+            h('div', { style: S.quoteLabel }, TXT.quote),
+            h('div', { style: S.quoteText }, thread.quote || '—'),
+          ),
+        ),
+        h('div', { style: S.modelRow },
+          h('span', { style: S.smallLabel }, TXT.model),
+          h('select', {
+            value: modelSelectValue,
+            disabled: busy || (catalog.status === 'loading' && flatModels.length === 0),
+            onChange: (event) => selectThreadModel(sessionId, thread.id, event.target.value),
+            style: { ...S.select, flex: '1 1 140px' },
+            title: TXT.model,
+          }, modelOptions),
+          h('span', { style: S.smallLabel }, TXT.effort),
+          h('select', {
+            value: effortValue,
+            disabled: busy || efforts.length === 0,
+            onChange: (event) => selectThreadEffort(sessionId, thread.id, event.target.value === '__none__' ? '' : event.target.value),
+            style: { ...S.select, flex: '0 1 110px' },
+            title: efforts.length === 0 ? TXT.effortUnsupported : TXT.effort,
+          }, effortOptions),
+          modelIssue ? h('div', { style: { width: '100%', color: C.warn, fontSize: 12 } }, TXT.modelLoadFailed + modelIssue) : null,
+        ),
+        h('div', { ref: messagesRef, style: S.messages, onContextMenu: handleMessagesContextMenu },
+          messages.length > 0
+            ? messageNodes
+            : h('div', { style: S.hint }, TXT.newHint),
+        ),
+        notice ? h('div', { style: S.notice }, notice) : null,
+        h('div', { style: S.composerRow },
+          h('textarea', {
+            ref: composerRef,
+            value: composer,
+            rows: 2,
+            placeholder: TXT.inputPlaceholder,
+            onChange: (event) => setComposer(event.target.value),
+            onKeyDown: onComposerKey,
+            style: S.textarea,
+          }),
+          streamingHere
+            ? h(Btn, { onClick: () => stopThread(thread.id), style: S.sendBtn }, TXT.stop)
+            : h(Btn, { primary: true, disabled: busy, onClick: submit, style: S.sendBtn }, TXT.send),
+        ),
+        menuNode,
+      )
+    }
+
+    // ── The right-sidebar panel ─────────────────────────────────────────────
+    function Panel(props) {
+      const { sessionId, params, revision, opener } = props
+      const threads = useThreads(sessionId)
+      const threadsRef = useRef(threads)
+      threadsRef.current = threads
+      const catalog = useCatalog()
+      const [activeId, setActiveId] = useState(() => {
+        const list = getThreads(sessionId)
+        return list.length ? pickLatestThreadId(list) : null
+      })
+      const [historyOpen, setHistoryOpen] = useState(false)
+      const processedRef = useRef(new Set())
+      const composerFocusRef = useRef(0)
+
+      const active = useMemo(() => threads.find(t => t.id === activeId) || null, [threads, activeId])
+
+      useEffect(() => {
+        if (activeId && threads.some(t => t.id === activeId)) return
+        if (activeId !== null) setActiveId(threads.length ? pickLatestThreadId(threads) : null)
+      }, [threads, activeId])
+
+      useEffect(() => {
+        const payload = params !== null && typeof params === 'object' ? params : null
+        if (!payload) return
+        const requestId = typeof payload.requestId === 'string' && payload.requestId !== ''
+          ? payload.requestId
+          : 'rev:' + String(revision) + ':' + (typeof payload.quote === 'string' ? payload.quote.slice(0, 80) : '')
+        if (processedRef.current.has(requestId)) return
+        processedRef.current.add(requestId)
+        if (typeof payload.threadId === 'string' && payload.threadId) {
+          const existing = getThreads(sessionId).find(t => t.id === payload.threadId)
+          if (existing) {
+            setActiveId(existing.id)
+            setHistoryOpen(false)
+            return
+          }
+        }
+        const quote = typeof payload.quote === 'string' ? payload.quote : ''
+        if (quote.trim() === '') return
+        const existing = getThreads(sessionId).find(t => t.requestId === requestId)
+        if (existing) {
+          setActiveId(existing.id)
+          setHistoryOpen(false)
+          return
+        }
+        const thread = createThread(sessionId, { quote, parentThreadId: typeof payload.parentThreadId === 'string' ? payload.parentThreadId : null, requestId })
+        if (!thread) return
+        setActiveId(thread.id)
+        setHistoryOpen(false)
+        composerFocusRef.current += 1
+      }, [params, revision, sessionId])
+
+      useEffect(() => {
+        if (!composerFocusRef.current) return
+        const id = requestAnimationFrame(() => {
+          try {
+            const el = document.querySelector('[data-dsh-followup] textarea')
+            if (el) el.focus()
+          } catch { /* ignore */ }
+        })
+        return () => cancelAnimationFrame(id)
+      }, [activeId])
+
+      function handleDelete(threadId) {
+        const removed = removeThread(sessionId, threadId)
+        if (activeId && removed.has(activeId)) {
+          const remaining = getThreads(sessionId)
+          setActiveId(remaining.length ? pickLatestThreadId(remaining) : null)
+        }
+      }
+
+      const rows = historyOpen ? buildThreadTree(threads) : []
+      const historyRows = rows.map(row => h('div', { key: row.thread.id, style: { ...S.historyRow, paddingLeft: 2 + row.depth * 12 } },
+        h('button', {
+          type: 'button',
+          title: row.thread.quote || '',
+          onClick: () => { setActiveId(row.thread.id); setHistoryOpen(false) },
+          style: {
+            flex: 1, minWidth: 0, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            border: '1px solid ' + (row.thread.id === activeId ? C.border2 : 'transparent'),
+            background: row.thread.id === activeId ? C.layer2 : 'transparent', color: C.text,
+            borderRadius: 6, padding: '4px 6px', cursor: 'pointer', font: 'inherit', fontSize: 12,
+          },
+        }, (row.depth > 0 ? '↳ ' : '') + threadLabel(row.thread)),
+        h(Btn, { onClick: () => handleDelete(row.thread.id), title: TXT.deleteTip, style: { padding: '1px 6px', fontSize: 11 } }, '×'),
+      ))
+
       return h('div', { style: S.root, 'data-dsh-followup': '' },
         h('div', { style: S.header },
           h('div', { style: S.title }, TXT.tabTitle),
@@ -1126,60 +1310,15 @@ window.__ModuleLoader__.load({
         !active
           ? h('div', { style: S.welcome },
               h('div', null, TXT.newHint),
-              modelIssue ? h('div', { style: { color: C.warn, fontSize: 12 } }, TXT.modelLoadFailed + modelIssue) : null,
             )
-          : h('div', { style: S.threadWrap },
-              h('div', { style: S.threadHead },
-                parentThread
-                  ? h('div', { style: { marginBottom: 4 } },
-                      h(Btn, { onClick: () => { setActiveId(parentThread.id); setMenu(null) } }, '↑ ' + TXT.parent))
-                  : null,
-                h('div', { style: S.quote },
-                  h('div', { style: S.quoteLabel }, TXT.quote),
-                  h('div', { style: S.quoteText }, active.quote || '—'),
-                ),
-              ),
-              h('div', { style: S.modelRow },
-                h('span', { style: S.smallLabel }, TXT.model),
-                h('select', {
-                  value: modelSelectValue,
-                  disabled: busy || catalog.status === 'loading' && flatModels.length === 0,
-                  onChange: (event) => selectModel(active.id, event.target.value),
-                  style: { ...S.select, flex: '1 1 140px' },
-                  title: TXT.model,
-                }, modelOptions),
-                h('span', { style: S.smallLabel }, TXT.effort),
-                h('select', {
-                  value: effortValue,
-                  disabled: busy || efforts.length === 0,
-                  onChange: (event) => selectEffort(active.id, event.target.value === '__none__' ? '' : event.target.value),
-                  style: { ...S.select, flex: '0 1 110px' },
-                  title: efforts.length === 0 ? TXT.effortUnsupported : TXT.effort,
-                }, effortOptions),
-                modelIssue ? h('div', { style: { width: '100%', color: C.warn, fontSize: 12 } }, TXT.modelLoadFailed + modelIssue) : null,
-              ),
-              h('div', { ref: messagesRef, style: S.messages, onContextMenu: handleMessagesContextMenu },
-                active.messages.length > 0
-                  ? messageNodes
-                  : h('div', { style: S.hint }, TXT.newHint),
-              ),
-              notice ? h('div', { style: S.notice }, notice) : null,
-              h('div', { style: S.composerRow },
-                h('textarea', {
-                  ref: composerRef,
-                  value: composer,
-                  rows: 2,
-                  placeholder: TXT.inputPlaceholder,
-                  onChange: (event) => setComposer(event.target.value),
-                  onKeyDown: onComposerKey,
-                  style: S.textarea,
-                }),
-                streamingHere
-                  ? h(Btn, { onClick: stopStream, style: S.sendBtn }, TXT.stop)
-                  : h(Btn, { primary: true, disabled: busy, onClick: submit, style: S.sendBtn }, TXT.send),
-              ),
-            ),
-        menuNode,
+          : h(ThreadView, {
+              key: active.id,
+              sessionId,
+              thread: active,
+              threads,
+              catalog,
+              onNavigate: (threadId) => { setActiveId(threadId); setHistoryOpen(false) },
+            }),
       )
     }
 
@@ -1199,11 +1338,11 @@ window.__ModuleLoader__.load({
 
         const readMainModel = (sessionId) => {
           try {
-            const sessions = c.get('sessions')
-            if (!sessions || typeof sessions.scope !== 'function') return null
-            const scoped = sessions.scope(sessionId)
+            const sessionsSvc = c.get('sessions')
+            if (!sessionsSvc || typeof sessionsSvc.scope !== 'function') return null
+            const scoped = sessionsSvc.scope(sessionId)
             if (!scoped) return null
-            const session = typeof sessions.sessionOf === 'function' ? sessions.sessionOf(scoped) : null
+            const session = typeof sessionsSvc.sessionOf === 'function' ? sessionsSvc.sessionOf(scoped) : null
             const face = session && session.projections && typeof session.projections.faceOf === 'function'
               ? session.projections.faceOf('modelSelection')
               : null
@@ -1226,6 +1365,7 @@ window.__ModuleLoader__.load({
             return null
           }
         }
+        setMainModelReader(readMainModel)
 
         const opener = {
           open(sessionId, rawText) {
@@ -1298,7 +1438,6 @@ window.__ModuleLoader__.load({
               revision: navigation.revision || 0,
               visible: tab.visible !== false,
               opener,
-              readMainModel,
             }))
         }
 
@@ -1323,6 +1462,8 @@ window.__ModuleLoader__.load({
           name: 'conversation.chat.text-interaction',
           key: INTERACTION_ID,
         }, Surface)), 'dsh-followup: text interaction surface')
+
+        c.effect(() => installStorageSync(), 'dsh-followup: cross-tab storage sync')
 
         // Right sidebar registration (probed, never injected).
         const installSidebar = () => {
