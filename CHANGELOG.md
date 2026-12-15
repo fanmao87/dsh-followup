@@ -2,6 +2,19 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.1] — 2026-12-15
+
+### Added
+
+- Follow-up answers render through DSH's built-in Markdown renderer while streaming (code blocks keep the copy button; plain-text fallback if the renderer is unavailable).
+- Dragging the 「追问」 sidebar tab out of every dock surface shows a floating-window ghost under the pointer ("拖到空白区域松开，创建浮窗").
+- Floating windows are portaled above the DSH frame (sidebar, drawer, native floating layer); clicking or focusing a window raises it to the top, and nested selection toolbars are portaled too.
+
+### Changed
+
+- New follow-up threads (including nested children) default to reasoning effort `low` when the chosen model offers it; changing the model also picks `low` if available.
+- README/USAGE updated and package version bumped to 0.2.1.
+
 ## [0.2.0] — 2026-12-15
 
 ### Fixed
