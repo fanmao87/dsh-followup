@@ -23,8 +23,14 @@ window.__ModuleLoader__.load({
     const TAB_ID = 'dsh-followup:panel'
     const TAB_KIND = 'followup'
     const STORAGE_PREFIX = 'dsh-followup.v1.'
+    const FLOAT_STORAGE_KEY = 'dsh-followup.floats.v1'
+    const FLOAT_OVERLAY_ID = 'dsh-followup:floats'
     const MAX_QUOTE_CHARS = 12000
     const MAX_THREADS = 80
+    const FLOAT_DEFAULT_W = 420
+    const FLOAT_DEFAULT_H = 520
+    const FLOAT_MIN_W = 300
+    const FLOAT_MIN_H = 220
 
     // ── Copy ────────────────────────────────────────────────────────────────
     const IS_ZH = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')
@@ -34,6 +40,8 @@ window.__ModuleLoader__.load({
           tabTitle: '追问',
           tabDesc: '选中文本，在当前会话上下文里追问',
           ask: '追问',
+          askFloat: '浮窗追问',
+          close: '关闭',
           copy: '复制',
           copied: '已复制',
           copyFailed: '复制失败',
@@ -75,6 +83,8 @@ window.__ModuleLoader__.load({
           tabTitle: 'Follow-up',
           tabDesc: 'Ask about selected text with the current conversation as context',
           ask: 'Ask',
+          askFloat: 'Ask in window',
+          close: 'Close',
           copy: 'Copy',
           copied: 'Copied',
           copyFailed: 'Copy failed',
@@ -238,6 +248,18 @@ window.__ModuleLoader__.load({
       if (!node) return null
       if (node.nodeType === 1) return node
       return node.parentElement || null
+    }
+
+    function focusThreadComposer(threadId) {
+      if (!threadId) return
+      const safeId = String(threadId).replace(/["\\]/g, '\\$&')
+      requestAnimationFrame(() => {
+        try {
+          const root = document.querySelector('[data-dsh-followup-thread="' + safeId + '"]')
+          const area = root && root.querySelector('textarea')
+          if (area) area.focus()
+        } catch { /* ignore */ }
+      })
     }
 
     function pickEffortFor(modelInfo, requested) {
@@ -524,6 +546,7 @@ window.__ModuleLoader__.load({
         if (!nextIds.has(thread.id)) abortThreadFlight(thread.id)
       }
       emitThreads(key)
+      pruneFloatsForSession(key, nextIds)
       return true
     }
 
@@ -819,18 +842,169 @@ window.__ModuleLoader__.load({
       if (installStorageSync.installed) return () => {}
       installStorageSync.installed = true
       const onStorage = (event) => {
+        if (event.key === FLOAT_STORAGE_KEY) {
+          floatStore.windows = loadFloatWindows()
+          floatStore.topZ = Math.max(1000, ...floatStore.windows.map(win => win.z || 0))
+          emitFloats()
+          return
+        }
         if (typeof event.key !== 'string' || !event.key.startsWith(STORAGE_PREFIX)) return
         const sessionId = event.key.slice(STORAGE_PREFIX.length)
         const entry = sessions.get(sessionId)
         if (!entry) return
         entry.threads = loadThreads(sessionId)
         emitThreads(sessionId)
+        pruneFloatsForSession(sessionId, new Set(entry.threads.map(t => t.id)))
       }
       window.addEventListener('storage', onStorage)
       return () => {
         window.removeEventListener('storage', onStorage)
         installStorageSync.installed = false
       }
+    }
+
+    // ── Floating window store (persisted per device; one window per thread) ──
+    const floatStore = { windows: [], listeners: new Set(), topZ: 1000 }
+
+    function sanitizeFloatWindow(value) {
+      if (!value || typeof value !== 'object') return null
+      if (typeof value.id !== 'string' || typeof value.sessionId !== 'string' || typeof value.threadId !== 'string') return null
+      const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+      return {
+        id: value.id,
+        sessionId: value.sessionId,
+        threadId: value.threadId,
+        x: num(value.x, 90),
+        y: num(value.y, 70),
+        w: Math.max(FLOAT_MIN_W, num(value.w, FLOAT_DEFAULT_W)),
+        h: Math.max(FLOAT_MIN_H, num(value.h, FLOAT_DEFAULT_H)),
+        z: Math.max(0, num(value.z, 0)),
+      }
+    }
+
+    function loadFloatWindows() {
+      try {
+        const raw = window.localStorage.getItem(FLOAT_STORAGE_KEY)
+        if (!raw) return []
+        const parsed = JSON.parse(raw)
+        const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.windows) ? parsed.windows : [])
+        const result = []
+        for (const value of list) {
+          const win = sanitizeFloatWindow(value)
+          if (win) result.push(win)
+        }
+        return result
+      } catch (error) {
+        console.warn('[dsh-followup] floating windows could not be loaded:', error)
+        return []
+      }
+    }
+
+    floatStore.windows = loadFloatWindows()
+    floatStore.topZ = Math.max(1000, ...floatStore.windows.map(win => win.z || 0))
+
+    function persistFloatWindows() {
+      try {
+        window.localStorage.setItem(FLOAT_STORAGE_KEY, JSON.stringify({ version: 1, windows: floatStore.windows }))
+      } catch (error) {
+        console.warn('[dsh-followup] floating windows could not be saved:', error)
+      }
+    }
+
+    function emitFloats() {
+      for (const listener of Array.from(floatStore.listeners)) {
+        try { listener() } catch (error) { console.warn('[dsh-followup] float listener failed:', error) }
+      }
+    }
+
+    function subscribeFloats(listener) {
+      floatStore.listeners.add(listener)
+      return () => { floatStore.listeners.delete(listener) }
+    }
+
+    function mutateFloats(updater) {
+      let next
+      try { next = updater(floatStore.windows) } catch (error) {
+        console.warn('[dsh-followup] floating window update failed:', error)
+        return false
+      }
+      if (!Array.isArray(next) || next === floatStore.windows) return false
+      floatStore.windows = next
+      persistFloatWindows()
+      emitFloats()
+      return true
+    }
+
+    function useFloats() {
+      const [windows, setWindows] = useState(() => floatStore.windows)
+      useEffect(() => {
+        const sync = () => setWindows(floatStore.windows)
+        const off = subscribeFloats(sync)
+        sync()
+        return off
+      }, [])
+      return windows
+    }
+
+    function nextFloatZ() {
+      floatStore.topZ += 1
+      return floatStore.topZ
+    }
+
+    function focusFloat(winId) {
+      const target = floatStore.windows.find(w => w.id === winId)
+      if (!target || target.z === floatStore.topZ) return
+      const z = nextFloatZ()
+      mutateFloats(prev => prev.map(w => (w.id === winId ? { ...w, z } : w)))
+    }
+
+    function clampNumber(value, min, max) {
+      return Math.max(min, Math.min(value, Math.max(min, max)))
+    }
+
+    function openFloat(sessionId, threadId) {
+      if (!findThread(sessionId, threadId)) return null
+      const existing = floatStore.windows.find(w => w.sessionId === sessionId && w.threadId === threadId)
+      if (existing) {
+        focusFloat(existing.id)
+        return existing
+      }
+      const vw = Math.max(480, (typeof window !== 'undefined' && window.innerWidth) || 1280)
+      const vh = Math.max(360, (typeof window !== 'undefined' && window.innerHeight) || 800)
+      const w = Math.min(FLOAT_DEFAULT_W, Math.max(FLOAT_MIN_W, vw - 40))
+      const h = Math.min(FLOAT_DEFAULT_H, Math.max(FLOAT_MIN_H, vh - 80))
+      const step = (floatStore.windows.length % 6) * 24
+      const x = clampNumber(90 + step, 8, vw - w - 8)
+      const y = clampNumber(70 + step, 8, vh - h - 8)
+      const win = { id: uid(), sessionId, threadId, x, y, w, h, z: nextFloatZ() }
+      mutateFloats(prev => [...prev, win])
+      return win
+    }
+
+    function closeFloat(winId) {
+      mutateFloats(prev => {
+        const next = prev.filter(w => w.id !== winId)
+        return next.length === prev.length ? prev : next
+      })
+    }
+
+    function setFloatThread(winId, threadId) {
+      const target = floatStore.windows.find(w => w.id === winId)
+      if (!target || !findThread(target.sessionId, threadId)) return
+      const z = nextFloatZ()
+      mutateFloats(prev => prev.map(w => (w.id === winId ? { ...w, threadId, z } : w)))
+    }
+
+    function updateFloatGeometry(winId, patch) {
+      mutateFloats(prev => prev.map(w => (w.id === winId ? { ...w, ...patch } : w)))
+    }
+
+    function pruneFloatsForSession(sessionId, aliveThreadIds) {
+      if (!floatStore.windows.some(w => w.sessionId === sessionId && !aliveThreadIds.has(w.threadId))) return
+      mutateFloats(prev => {
+        const next = prev.filter(w => w.sessionId !== sessionId || aliveThreadIds.has(w.threadId))
+        return next.length === prev.length ? prev : next
+      })
     }
 
     // ── Shared UI pieces ────────────────────────────────────────────────────
@@ -1014,12 +1188,18 @@ window.__ModuleLoader__.load({
         submit()
       }
 
-      function followQuote(parentThreadId, rawText) {
+      function followQuote(parentThreadId, rawText, inFloat) {
         const child = createThread(sessionId, { quote: rawText, parentThreadId })
         if (!child) return
         setMenu(null)
         try { window.getSelection()?.removeAllRanges() } catch { /* ignore */ }
+        if (inFloat) {
+          openFloat(sessionId, child.id)
+          focusThreadComposer(child.id)
+          return
+        }
         if (typeof onNavigate === 'function') onNavigate(child.id)
+        if (sessionId !== undefined) focusThreadComposer(child.id)
         requestAnimationFrame(() => {
           try { if (composerRef.current) composerRef.current.focus() } catch { /* ignore */ }
         })
@@ -1125,7 +1305,7 @@ window.__ModuleLoader__.load({
             ? thread.model.reasoningEffort : '')
 
       const menuNode = menu ? (() => {
-        const width = 150
+        const width = 238
         const height = 44
         const left = Math.max(8, Math.min(menu.x, (window.innerWidth || 1200) - width - 8))
         const top = Math.max(8, Math.min(menu.y, (window.innerHeight || 800) - height - 8))
@@ -1140,9 +1320,14 @@ window.__ModuleLoader__.load({
           h(Btn, {
             primary: true,
             onPointerDown: (e) => { e.preventDefault() },
-            onClick: () => followQuote(menu.threadId, menu.text),
+            onClick: () => followQuote(menu.threadId, menu.text, false),
             style: { padding: '3px 10px' },
           }, TXT.ask),
+          h(Btn, {
+            onPointerDown: (e) => { e.preventDefault() },
+            onClick: () => followQuote(menu.threadId, menu.text, true),
+            style: { padding: '3px 10px' },
+          }, TXT.askFloat),
           h(Btn, {
             onPointerDown: (e) => { e.preventDefault() },
             onClick: () => {
@@ -1156,7 +1341,7 @@ window.__ModuleLoader__.load({
         )
       })() : null
 
-      return h('div', { style: S.threadWrap },
+      return h('div', { style: S.threadWrap, 'data-dsh-followup-thread': thread.id },
         h('div', { style: S.threadHead },
           parentThread
             ? h('div', { style: { marginBottom: 4 } },
@@ -1208,6 +1393,78 @@ window.__ModuleLoader__.load({
         ),
         menuNode,
       )
+    }
+
+    // ── Floating windows (shell.overlay entry) ──────────────────────────────
+    function FloatWindow(props) {
+      const { win, catalog } = props
+      const threads = useThreads(win.sessionId)
+      const thread = threads.find(t => t.id === win.threadId) || null
+      const [geometry, setGeometry] = useState(() => ({ x: win.x, y: win.y, w: win.w, h: win.h }))
+
+      useEffect(() => {
+        setGeometry((prev) => (
+          prev.x === win.x && prev.y === win.y && prev.w === win.w && prev.h === win.h
+            ? prev
+            : { x: win.x, y: win.y, w: win.w, h: win.h }
+        ))
+      }, [win.x, win.y, win.w, win.h])
+
+      useEffect(() => {
+        if (!thread) closeFloat(win.id)
+      }, [thread, win.id])
+
+      if (!thread) return null
+
+      return h('section', {
+        'data-dsh-followup-float': win.id,
+        onPointerDown: () => { focusFloat(win.id) },
+        style: {
+          position: 'fixed', left: geometry.x, top: geometry.y, width: geometry.w, height: geometry.h,
+          display: 'flex', flexDirection: 'column', minWidth: FLOAT_MIN_W, minHeight: FLOAT_MIN_H,
+          background: C.bg, color: C.text, border: '1px solid ' + C.border2, borderRadius: 10,
+          boxShadow: '0 12px 40px rgba(0,0,0,0.32)', overflow: 'hidden',
+          zIndex: 100 + (win.z || 0), pointerEvents: 'auto', boxSizing: 'border-box',
+        },
+      },
+        h('header', {
+          style: {
+            display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px', flexShrink: 0,
+            borderBottom: '1px solid ' + C.border1, background: C.layer1, userSelect: 'none',
+          },
+        },
+          h('div', {
+            style: {
+              flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600,
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            },
+          }, threadLabel(thread)),
+          h(Btn, {
+            onClick: () => closeFloat(win.id),
+            title: TXT.close,
+            style: { padding: '1px 7px', fontSize: 11 },
+          }, '×'),
+        ),
+        h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
+          h(ThreadView, {
+            key: thread.id,
+            sessionId: win.sessionId,
+            thread,
+            threads,
+            catalog,
+            onNavigate: (threadId) => {
+              setFloatThread(win.id, threadId)
+              focusThreadComposer(threadId)
+            },
+          }),
+        ),
+      )
+    }
+
+    function FloatsOverlay() {
+      const windows = useFloats()
+      const catalog = useCatalog()
+      return h(React.Fragment, null, windows.map(win => h(FloatWindow, { key: win.id, win, catalog })))
     }
 
     // ── The right-sidebar panel ─────────────────────────────────────────────
@@ -1464,6 +1721,12 @@ window.__ModuleLoader__.load({
         }, Surface)), 'dsh-followup: text interaction surface')
 
         c.effect(() => installStorageSync(), 'dsh-followup: cross-tab storage sync')
+
+        // Floating follow-up windows live on the frame-wide overlay layer.
+        c.effect(() => slots.inject('shell.overlay', () => slots.register({
+          name: 'shell.overlay',
+          id: FLOAT_OVERLAY_ID,
+        }, FloatsOverlay)), 'dsh-followup: floating window overlay')
 
         // Right sidebar registration (probed, never injected).
         const installSidebar = () => {
