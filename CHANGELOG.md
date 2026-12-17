@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.6] — 2026-12-17
+
+### Changed
+
+- Removed personal attribution from the package: `LICENSE` now names `dsh-followup contributors`, `package.json` no longer carries repository/homepage/bugs links, and `README.md` no longer contains personal clone/SSH instructions. New commits use the neutral author `dsh-followup contributors`.
+
 ## [0.2.5] — 2026-12-15
 
 ### Changed

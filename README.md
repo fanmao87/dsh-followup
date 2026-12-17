@@ -36,11 +36,7 @@ plugin_manager action=install_bundle target="<dsh-followup 目录的绝对路径
 
 安装后可用 `plugin_manager action=list_plugins` 查看 `dsh-followup` 的 `application` 状态；若 DSH 提示替换后需要重启，请重启 DSH。Web 端刷新页面后生效。
 
-也可以先从 GitHub 克隆仓库到本地任意目录，再把 `target` 指向克隆出来的 `dsh-followup` 文件夹安装：
-
-```
-git clone https://github.com/fanmao87/dsh-followup.git
-```
+也可以先克隆本仓库到本地任意目录，再把 `target` 指向克隆出来的 `dsh-followup` 文件夹安装。
 
 查看 `CHANGELOG.md` 了解各版本改动；每次改动都有独立的 git 提交记录。
 
@@ -87,16 +83,6 @@ Start-Process -FilePath $env:DSH_NODE_EXECUTABLE -ArgumentList '--check','index.
 
 - Host 侧路由校验失败时返回 401/403（非信任请求）；LLM 参数错误返回 400 的 JSON 信封。
 - 每次改动都单独做成一个 git 提交，提交信息写清楚改了什么；版本变化记录在 `CHANGELOG.md`。
-- **SSH over 443 推送**：本仓库的 `origin` 使用 `ssh://git@ssh.github.com:443/fanmao87/dsh-followup.git`（443 端口）。在其他机器上也可以在自己的 `~/.ssh/config` 中写：
-
-```
-Host github.com
-  HostName ssh.github.com
-  Port 443
-  User git
-```
-
-然后用普通 GitHub SSH 地址即可。首次连接前确认本机 SSH 公钥已添加到 GitHub 账号。
 
 ## 许可
 

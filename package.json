@@ -1,17 +1,9 @@
 {
   "name": "dsh-followup",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "DSH web plugin: select conversation text with the left mouse button to ask a follow-up beside 引用文本, in a right-sidebar panel or floating windows with the current session context — no new session; nested follow-ups, per-thread model and reasoning-effort pickers below the input.",
   "type": "module",
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/fanmao87/dsh-followup.git"
-  },
-  "homepage": "https://github.com/fanmao87/dsh-followup#readme",
-  "bugs": {
-    "url": "https://github.com/fanmao87/dsh-followup/issues"
-  },
   "main": "index.js",
   "exports": {
     ".": "./index.js",
