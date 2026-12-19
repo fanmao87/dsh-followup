@@ -236,7 +236,7 @@ window.__ModuleLoader__.load({
         background: C.layer2, border: '1px solid ' + C.border2, borderRadius: 12, padding: '8px 11px',
         maxWidth: '88%', boxSizing: 'border-box', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text,
       },
-      msgUserText: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
+      msgUserText: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text, fontSize: 14, fontWeight: 500 },
       msgAssistant: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
       msgAssistantMd: { wordBreak: 'break-word', color: C.text, minWidth: 0 },
       msgImages: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 },
