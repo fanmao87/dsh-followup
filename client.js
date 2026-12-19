@@ -228,9 +228,15 @@ window.__ModuleLoader__.load({
       },
       smallLabel: { fontSize: 11, color: C.text2, flexShrink: 0 },
       messages: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '8px 10px' },
-      msg: { marginBottom: 10 },
+      msg: { marginBottom: 10, width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column' },
+      msgUserRow: { alignItems: 'flex-end' },
+      msgAssistantRow: { alignItems: 'flex-start' },
       msgRole: { fontSize: 11, color: C.text2, marginBottom: 2 },
-      msgUser: { background: C.layer2, borderRadius: 6, padding: '6px 8px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
+      msgUser: {
+        background: C.layer2, border: '1px solid ' + C.border2, borderRadius: 12, padding: '8px 11px',
+        maxWidth: '88%', boxSizing: 'border-box', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text,
+      },
+      msgUserText: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
       msgAssistant: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
       msgAssistantMd: { wordBreak: 'break-word', color: C.text, minWidth: 0 },
       msgImages: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 },
@@ -1675,20 +1681,24 @@ window.__ModuleLoader__.load({
           key: String(message.createdAt || 0) + ':' + String(index),
           'data-fu-msg': String(index),
           'data-fu-role': isAssistant ? 'assistant' : 'user',
-          style: S.msg,
+          style: { ...S.msg, ...(isAssistant ? S.msgAssistantRow : S.msgUserRow) },
         },
           h('div', { style: S.msgRole }, isAssistant ? TXT.assistant : TXT.you),
-          isAssistant && MarkdownText
-            ? h('div', { style: S.msgAssistantMd }, h(MarkdownText, { text, streaming, labels: MD_LABELS }))
-            : h('div', { style: isAssistant ? S.msgAssistant : S.msgUser }, text),
-          !isAssistant && Array.isArray(message.images) && message.images.length > 0
-            ? h('div', { style: S.msgImages },
-                message.images.map((image, imageIndex) => h(ImageView, {
-                  key: String((image && image.attachmentId) || imageIndex),
-                  image,
-                })),
-              )
-            : null,
+          isAssistant
+            ? (MarkdownText
+                ? h('div', { style: S.msgAssistantMd }, h(MarkdownText, { text, streaming, labels: MD_LABELS }))
+                : h('div', { style: S.msgAssistant }, text))
+            : h('div', { style: S.msgUser },
+                h('div', { style: S.msgUserText }, text),
+                Array.isArray(message.images) && message.images.length > 0
+                  ? h('div', { style: S.msgImages },
+                      message.images.map((image, imageIndex) => h(ImageView, {
+                        key: String((image && image.attachmentId) || imageIndex),
+                        image,
+                      })),
+                    )
+                  : null,
+              ),
           isAssistant
             ? h('div', { style: S.meta },
                 meta,
