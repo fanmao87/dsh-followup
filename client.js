@@ -58,8 +58,24 @@ window.__ModuleLoader__.load({
           copied: '已复制',
           copyFailed: '复制失败',
           history: '历史',
+          directAsk: '直接提问',
+          direct: '直接提问',
+          directHint: '在下方输入你的问题；点击“图片”可添加图片。',
           newHint: '在对话中选中文本，松开鼠标后点击「追问」即可开始；面板或浮窗里选中文字也可以继续追问。',
           emptyThreads: '还没有追问。',
+          addImage: '图片',
+          imageAlt: '图片',
+          imageOnlyQuestion: '请描述并解释这张图片。',
+          imageTooMany: '图片数量超过限制。',
+          imageTypeUnsupported: '不支持这种图片格式（支持 PNG / JPEG / WebP / GIF）。',
+          imageTooLarge: '图片太大，超过当前 DSH 的大小限制。',
+          imageTotalTooLarge: '图片总大小超过限制。',
+          imageReadFailed: '读取图片失败。',
+          imageUnavailable: '当前 DSH 不支持图片附件。',
+          imageModelUnsupported: '当前模型不支持图片输入，请选择支持图片的模型。',
+          imageLoadFailed: '图片加载失败',
+          imageLoading: '图片加载中…',
+          removeImage: '移除图片',
           quote: '引用',
           you: '你',
           assistant: '助手',
@@ -105,8 +121,24 @@ window.__ModuleLoader__.load({
           copied: 'Copied',
           copyFailed: 'Copy failed',
           history: 'History',
+          directAsk: 'Ask directly',
+          direct: 'Direct question',
+          directHint: 'Type your question below; click "Image" to attach pictures.',
           newHint: 'Select text in the conversation and release the mouse, then click "Ask". Selecting text inside a follow-up answer also lets you ask again.',
           emptyThreads: 'No follow-ups yet.',
+          addImage: 'Image',
+          imageAlt: 'Image',
+          imageOnlyQuestion: 'Please describe and explain this image.',
+          imageTooMany: 'Too many images for one message.',
+          imageTypeUnsupported: 'This image type is not supported (PNG / JPEG / WebP / GIF).',
+          imageTooLarge: 'This image is larger than the current DSH limit.',
+          imageTotalTooLarge: 'The total image size exceeds the limit.',
+          imageReadFailed: 'Could not read the image.',
+          imageUnavailable: 'Image attachments are unavailable on this DSH host.',
+          imageModelUnsupported: 'The selected model does not accept images. Choose a vision-capable model.',
+          imageLoadFailed: 'Failed to load image',
+          imageLoading: 'Loading image…',
+          removeImage: 'Remove image',
           quote: 'Quote',
           you: 'You',
           assistant: 'Assistant',
@@ -178,6 +210,7 @@ window.__ModuleLoader__.load({
         padding: '8px 10px', borderBottom: '1px solid ' + C.border1, flexShrink: 0,
       },
       title: { fontWeight: 600, fontSize: 13 },
+      headerActions: { display: 'flex', alignItems: 'center', gap: 6 },
       history: {
         flexShrink: 0, maxHeight: '38%', overflowY: 'auto', borderBottom: '1px solid ' + C.border1,
         padding: '6px 8px', background: C.layer1,
@@ -200,6 +233,24 @@ window.__ModuleLoader__.load({
       msgUser: { background: C.layer2, borderRadius: 6, padding: '6px 8px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
       msgAssistant: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: C.text },
       msgAssistantMd: { wordBreak: 'break-word', color: C.text, minWidth: 0 },
+      msgImages: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+      msgImage: { maxWidth: 'min(220px, 100%)', maxHeight: 220, borderRadius: 6, border: '1px solid ' + C.border2, display: 'block', cursor: 'default' },
+      imageBox: {
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 72, minHeight: 40,
+        padding: '4px 8px', borderRadius: 6, border: '1px solid ' + C.border2, background: C.layer2,
+        color: C.text2, fontSize: 11, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      },
+      imageStrip: { display: 'flex', gap: 6, padding: '8px 10px 0', flexWrap: 'wrap', alignItems: 'center', flexShrink: 0 },
+      thumb: {
+        position: 'relative', width: 64, height: 64, borderRadius: 6, overflow: 'hidden',
+        border: '1px solid ' + C.border2, background: C.layer2, flexShrink: 0,
+      },
+      thumbImg: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
+      thumbRemove: {
+        position: 'absolute', top: 2, right: 2, width: 18, height: 18, borderRadius: 9, border: 'none', padding: 0,
+        cursor: 'pointer', background: C.overlay, color: C.text, fontSize: 12, lineHeight: '16px',
+      },
+      attachBtn: { flexShrink: 0, height: 32 },
       meta: { fontSize: 11, color: C.text2, marginTop: 2 },
       error: { fontSize: 12, color: C.error, marginTop: 3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
       composerRow: { display: 'flex', gap: 6, alignItems: 'flex-end', padding: '8px 10px', borderTop: '1px solid ' + C.border1, flexShrink: 0 },
@@ -349,13 +400,72 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function normalizeStoredImageRef(value) {
+      if (!value || typeof value !== 'object') return null
+      if (typeof value.attachmentId !== 'string' || value.attachmentId.trim() === '') return null
+      if (typeof value.mediaType !== 'string' || !/^image\/(png|jpeg|webp|gif)$/.test(value.mediaType)) return null
+      const bytes = Number(value.bytes)
+      const width = Number(value.width)
+      const height = Number(value.height)
+      if (!Number.isFinite(bytes) || bytes < 0 || !Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) return null
+      const out = {
+        attachmentId: value.attachmentId,
+        mediaType: value.mediaType,
+        bytes: Math.trunc(bytes),
+        width: Math.trunc(width),
+        height: Math.trunc(height),
+      }
+      if (typeof value.name === 'string' && value.name.trim() !== '') out.name = clipText(value.name, 200)
+      if (value.originalDimensions && typeof value.originalDimensions === 'object') {
+        const ow = Number(value.originalDimensions.width)
+        const oh = Number(value.originalDimensions.height)
+        if (Number.isFinite(ow) && ow > 0 && Number.isFinite(oh) && oh > 0) {
+          out.originalDimensions = { width: Math.trunc(ow), height: Math.trunc(oh) }
+        }
+      }
+      return out
+    }
+
+    function normalizeStoredImages(value) {
+      if (!Array.isArray(value)) return []
+      return value.map(normalizeStoredImageRef).filter(Boolean).slice(-8)
+    }
+
+    function modelSupportsImages(modelInfo) {
+      return !!(modelInfo && Array.isArray(modelInfo.inputModalities) && modelInfo.inputModalities.includes('image'))
+    }
+
+    function readImageFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(new Error('image read failed'))
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : ''
+          const comma = result.indexOf(',')
+          if (comma < 0) { reject(new Error('image data is not a data URL')); return }
+          resolve({
+            id: uid(),
+            name: file.name || TXT.imageAlt,
+            mediaType: file.type,
+            data: result.slice(comma + 1),
+            bytes: file.size,
+            previewUrl: URL.createObjectURL(file),
+          })
+        }
+        reader.readAsDataURL(file)
+      })
+    }
+
     function normalizeStoredMessage(value, index) {
       if (!value || typeof value !== 'object') return null
       const role = value.role === 'assistant' ? 'assistant' : value.role === 'user' ? 'user' : null
       if (role === null) return null
       const text = typeof value.text === 'string' ? value.text : ''
       const base = { role, text, createdAt: typeof value.createdAt === 'number' ? value.createdAt : index }
-      if (role === 'user') return base
+      if (role === 'user') {
+        const images = normalizeStoredImages(value.images)
+        return images.length > 0 ? { ...base, images } : base
+      }
       let status = value.status
       if (status !== 'done' && status !== 'stopped' && status !== 'error') status = status === 'streaming' ? 'stopped' : 'done'
       const out = { ...base, status }
@@ -426,8 +536,10 @@ window.__ModuleLoader__.load({
       if (!Array.isArray(messages)) return out
       for (const message of messages) {
         if (!message || typeof message.text !== 'string' || message.text.trim() === '') continue
-        if (message.role === 'user') out.push({ role: 'user', text: message.text })
-        else if (message.role === 'assistant' && (message.status === 'done' || message.status === 'stopped')) {
+        if (message.role === 'user') {
+          const images = normalizeStoredImages(message.images)
+          out.push({ role: 'user', text: message.text, ...(images.length > 0 ? { images } : {}) })
+        } else if (message.role === 'assistant' && (message.status === 'done' || message.status === 'stopped')) {
           out.push({ role: 'assistant', text: message.text })
         }
       }
@@ -460,14 +572,14 @@ window.__ModuleLoader__.load({
 
     function threadLabel(thread) {
       const first = thread.messages.find(m => m.role === 'user' && typeof m.text === 'string' && m.text.trim() !== '')
-      const source = first ? first.text : thread.quote || TXT.newHint
+      const source = first ? first.text : (thread.quote || TXT.direct)
       const oneLine = source.replace(/\s+/g, ' ').trim()
-      return clipText(oneLine, 48) || '…'
+      return clipText(oneLine, 48) || TXT.direct
     }
 
     // ── Model catalog (one shared store per page) ───────────────────────────
     const catalogStore = {
-      state: { status: 'loading', groups: [], default: null, error: null, failures: [] },
+      state: { status: 'loading', groups: [], default: null, error: null, failures: [], imageLimits: null },
       promise: null,
       listeners: new Set(),
     }
@@ -638,11 +750,11 @@ window.__ModuleLoader__.load({
     function createThread(sessionId, options) {
       const opts = options || {}
       const quote = clipText(typeof opts.quote === 'string' ? opts.quote : '', MAX_QUOTE_CHARS)
-      if (!quote.trim()) return null
       if (opts.requestId) {
         const existing = getThreads(sessionId).find(t => t.requestId === opts.requestId)
         if (existing) return existing
       }
+      if (!quote.trim() && opts.direct !== true) return null
       const parent = opts.parentThreadId ? findThread(sessionId, opts.parentThreadId) : null
       let base = opts.model
       if (!base && parent && parent.model && parent.model.provider && parent.model.model) base = { ...parent.model }
@@ -698,20 +810,27 @@ window.__ModuleLoader__.load({
       return ids
     }
 
-    function sendQuestion(sessionId, threadId, rawQuestion) {
-      const question = String(rawQuestion == null ? '' : rawQuestion).trim()
-      if (!question) return 'empty'
+    function sendQuestion(sessionId, threadId, rawQuestion, options) {
+      const opts = options || {}
+      const encodedImages = Array.isArray(opts.encodedImages) ? opts.encodedImages : []
+      const imageRefs = normalizeStoredImages(opts.imageRefs)
+      const rawText = String(rawQuestion == null ? '' : rawQuestion).trim()
+      if (!rawText && encodedImages.length === 0 && imageRefs.length === 0) return 'empty'
       if (flights.has(threadId)) return 'busy'
       const thread = findThread(sessionId, threadId)
       if (!thread) return 'missing'
       const model = resolveModelForSend(thread, sessionId)
       if (!model.provider || !model.model) return 'no-model'
+      const question = rawText || TXT.imageOnlyQuestion
       const ancestors = ancestorChainOf(sessionId, thread)
       const history = pickHistory(thread.messages)
       const controller = new AbortController()
       flights.set(threadId, { controller, sessionId })
 
-      const userMsg = { role: 'user', text: question, createdAt: Date.now() }
+      const userMsg = {
+        role: 'user', text: question, createdAt: Date.now(),
+        ...(imageRefs.length > 0 ? { images: imageRefs } : {}),
+      }
       const assistantMsg = { role: 'assistant', text: '', status: 'streaming', modelUsed: { ...model }, createdAt: Date.now() }
       mutateThreads(sessionId, prev => prev.map(t => t.id === threadId
         ? { ...t, model, messages: [...t.messages, userMsg, assistantMsg], updatedAt: Date.now() }
@@ -757,6 +876,21 @@ window.__ModuleLoader__.load({
         if (!event || typeof event !== 'object') return
         if (event.type === 'delta' && typeof event.text === 'string' && event.text !== '') {
           append(event.text)
+        } else if (event.type === 'images' && Array.isArray(event.images)) {
+          const refs = normalizeStoredImages(event.images)
+          if (refs.length > 0) {
+            mutateThreads(sessionId, prev => prev.map((t) => {
+              if (t.id !== threadId) return t
+              const messages = t.messages.slice()
+              for (let i = messages.length - 1; i >= 0; i -= 1) {
+                if (messages[i].role === 'user' && messages[i].createdAt === userMsg.createdAt) {
+                  messages[i] = { ...messages[i], images: refs }
+                  break
+                }
+              }
+              return { ...t, messages, updatedAt: Date.now() }
+            }))
+          }
         } else if (event.type === 'done') {
           terminal = true
           settle('done')
@@ -782,6 +916,8 @@ window.__ModuleLoader__.load({
               history,
               ancestorThreads: ancestors,
               locale: LANG_CODE,
+              ...(encodedImages.length > 0 ? { images: encodedImages } : {}),
+              ...(imageRefs.length > 0 ? { imageRefs } : {}),
             }),
             signal: controller.signal,
           })
@@ -853,9 +989,10 @@ window.__ModuleLoader__.load({
       const model = resolveModelForSend(thread, sessionId)
       if (!model.provider || !model.model) return false
       const question = messages[userIndex].text
+      const imageRefs = normalizeStoredImages(messages[userIndex].images)
       messages.splice(userIndex, 1)
       mutateThreads(sessionId, prev => prev.map(t => t.id === threadId ? { ...t, messages } : t))
-      return sendQuestion(sessionId, threadId, question) === 'sent'
+      return sendQuestion(sessionId, threadId, question, { imageRefs }) === 'sent'
     }
 
     function selectThreadModel(sessionId, threadId, key) {
@@ -1149,11 +1286,12 @@ window.__ModuleLoader__.load({
             default: value.default || null,
             error: null,
             failures: Array.isArray(value.failures) ? value.failures : [],
+            imageLimits: value.limits && typeof value.limits === 'object' ? value.limits : null,
           })
           fillMissingModels()
           return value
         }).catch((error) => {
-          setCatalogState({ status: 'error', groups: [], default: null, error: messageOf(error), failures: [] })
+          setCatalogState({ status: 'error', groups: [], default: null, error: messageOf(error), failures: [], imageLimits: null })
           catalogStore.promise = null
           throw error
         })
@@ -1161,10 +1299,65 @@ window.__ModuleLoader__.load({
       return catalogStore.promise
     }
 
+    function ImageView(props) {
+      const { image } = props
+      const [state, setState] = useState({ status: 'loading', url: '', message: '' })
+      useEffect(() => {
+        let cancelled = false
+        let objectUrl = ''
+        setState({ status: 'loading', url: '', message: '' })
+        fetch('/followup/api/image', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ref: image, locale: LANG_CODE }),
+        }).then(async (response) => {
+          let data = null
+          try { data = await response.json() } catch { /* non-JSON */ }
+          if (!response.ok || !data || data.ok !== true || !data.value || typeof data.value.data !== 'string') {
+            const message = data && data.error && typeof data.error.message === 'string'
+              ? data.error.message
+              : 'HTTP ' + String(response.status)
+            throw new Error(message)
+          }
+          return data.value
+        }).then((value) => {
+          if (cancelled) return
+          const binary = atob(value.data)
+          const bytes = new Uint8Array(binary.length)
+          for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+          const mediaType = value.ref && typeof value.ref.mediaType === 'string'
+            ? value.ref.mediaType
+            : (image && image.mediaType ? image.mediaType : 'image/png')
+          objectUrl = URL.createObjectURL(new Blob([bytes], { type: mediaType }))
+          setState({ status: 'ready', url: objectUrl, message: '' })
+        }).catch((error) => {
+          if (!cancelled) setState({ status: 'error', url: '', message: messageOf(error) })
+        })
+        return () => {
+          cancelled = true
+          if (objectUrl) { try { URL.revokeObjectURL(objectUrl) } catch { /* ignore */ } }
+        }
+      }, [image && image.attachmentId])
+      if (state.status === 'ready') {
+        return h('img', {
+          src: state.url,
+          alt: (image && image.name) || TXT.imageAlt,
+          title: (image && image.name) || TXT.imageAlt,
+          style: S.msgImage,
+        })
+      }
+      return h('span', { style: S.imageBox, title: state.message || '' },
+        state.status === 'error' ? TXT.imageLoadFailed : TXT.imageLoading)
+    }
+
     // ── One follow-up thread view (panel body and, later, floating windows) ──
     function ThreadView(props) {
       const { sessionId, thread, threads, catalog, onNavigate } = props
       const [composer, setComposer] = useState('')
+      const [pendingImages, setPendingImages] = useState([])
+      const pendingImagesRef = useRef([])
+      pendingImagesRef.current = pendingImages
+      const fileInputRef = useRef(null)
       const [menu, setMenu] = useState(null)
       const [notice, setNotice] = useState('')
       const messagesRef = useRef(null)
@@ -1197,6 +1390,9 @@ window.__ModuleLoader__.load({
         return () => {
           mountedRef.current = false
           if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+          for (const image of pendingImagesRef.current) {
+            try { URL.revokeObjectURL(image.previewUrl) } catch { /* ignore */ }
+          }
         }
       }, [])
 
@@ -1307,13 +1503,95 @@ window.__ModuleLoader__.load({
         }
       }, [thread.id])
 
+      function removePendingImage(id) {
+        const list = pendingImagesRef.current
+        const removed = list.find(image => image.id === id)
+        if (removed) { try { URL.revokeObjectURL(removed.previewUrl) } catch { /* ignore */ } }
+        setPendingImages(list.filter(image => image.id !== id))
+      }
+
+      function addImageFiles(fileList) {
+        const files = Array.from(fileList || []).filter(file => file && typeof file.type === 'string' && /^image\//.test(file.type))
+        if (files.length === 0) return
+        const limits = catalog.imageLimits
+        if (!limits || !Array.isArray(limits.mediaTypes) || limits.mediaTypes.length === 0) {
+          showNotice(TXT.imageUnavailable)
+          return
+        }
+        const maxCount = Number(limits.maxImagesPerMessage) > 0 ? Number(limits.maxImagesPerMessage) : 4
+        const maxBytes = Number(limits.maxImageBytes) > 0 ? Number(limits.maxImageBytes) : 10 * 1024 * 1024
+        const maxTotal = Number(limits.maxMessageImageBytes) > 0 ? Number(limits.maxMessageImageBytes) : 20 * 1024 * 1024
+        const existing = pendingImagesRef.current
+        if (existing.length + files.length > maxCount) { showNotice(TXT.imageTooMany); return }
+        let total = existing.reduce((sum, image) => sum + (Number(image.bytes) || 0), 0)
+        for (const file of files) {
+          if (!limits.mediaTypes.includes(file.type)) { showNotice(TXT.imageTypeUnsupported); return }
+          if (file.size > maxBytes) { showNotice(TXT.imageTooLarge); return }
+          total += file.size
+          if (total > maxTotal) { showNotice(TXT.imageTotalTooLarge); return }
+        }
+        Promise.all(files.map(readImageFile)).then((loaded) => {
+          if (!mountedRef.current) {
+            for (const image of loaded) { try { URL.revokeObjectURL(image.previewUrl) } catch { /* ignore */ } }
+            return
+          }
+          setPendingImages(prev => [...prev, ...loaded].slice(0, maxCount))
+        }).catch(() => {
+          if (mountedRef.current) showNotice(TXT.imageReadFailed)
+        })
+      }
+
+      function onPickFiles(event) {
+        const files = event.target.files ? Array.from(event.target.files) : []
+        event.target.value = ''
+        addImageFiles(files)
+      }
+
+      function openImagePicker() {
+        const limits = catalog.imageLimits
+        if (!limits || !Array.isArray(limits.mediaTypes) || limits.mediaTypes.length === 0) {
+          showNotice(TXT.imageUnavailable)
+          return
+        }
+        if (fileInputRef.current) fileInputRef.current.click()
+      }
+
+      function onComposerPaste(event) {
+        const items = event.clipboardData && event.clipboardData.items ? Array.from(event.clipboardData.items) : []
+        const files = items.filter(item => item.kind === 'file' && /^image\//.test(item.type || ''))
+          .map(item => item.getAsFile()).filter(Boolean)
+        if (files.length > 0) { event.preventDefault(); addImageFiles(files) }
+      }
+
+      function onComposerDrop(event) {
+        const files = event.dataTransfer && event.dataTransfer.files ? Array.from(event.dataTransfer.files) : []
+        const images = files.filter(file => /^image\//.test(file.type || ''))
+        if (images.length > 0) { event.preventDefault(); addImageFiles(images) }
+      }
+
+      function onComposerDragOver(event) {
+        if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files')) event.preventDefault()
+      }
+
       function submit() {
         const text = composer.trim()
-        if (!text) return
+        const pending = pendingImages
+        if (!text && pending.length === 0) return
         if (isThreadStreaming(thread.id)) { showNotice(TXT.busy); return }
-        const status = sendQuestion(sessionId, thread.id, text)
-        if (status === 'sent') setComposer('')
-        else if (status === 'busy') showNotice(TXT.busy)
+        const selectedModel = thread.model && thread.model.provider && thread.model.model
+          ? flatModels.find(x => x.provider === thread.model.provider && x.model.id === thread.model.model) || null
+          : null
+        if (pending.length > 0 && !modelSupportsImages(selectedModel && selectedModel.model)) {
+          showNotice(TXT.imageModelUnsupported)
+          return
+        }
+        const encodedImages = pending.map(image => ({ mediaType: image.mediaType, data: image.data, name: image.name }))
+        const status = sendQuestion(sessionId, thread.id, text, { encodedImages })
+        if (status === 'sent') {
+          setComposer('')
+          for (const image of pending) { try { URL.revokeObjectURL(image.previewUrl) } catch { /* ignore */ } }
+          setPendingImages([])
+        } else if (status === 'busy') showNotice(TXT.busy)
         else if (status === 'no-model') showNotice(TXT.modelUnavailable)
       }
 
@@ -1374,6 +1652,7 @@ window.__ModuleLoader__.load({
         ? thread.model.provider + '\u0001' + thread.model.model
         : ''
       const currentModelItem = flatModels.find(x => x.key === currentKey) || null
+      const supportsImages = modelSupportsImages(currentModelItem && currentModelItem.model)
       const efforts = currentModelItem && currentModelItem.model.reasoning && Array.isArray(currentModelItem.model.reasoning.efforts)
         ? currentModelItem.model.reasoning.efforts
         : []
@@ -1402,6 +1681,14 @@ window.__ModuleLoader__.load({
           isAssistant && MarkdownText
             ? h('div', { style: S.msgAssistantMd }, h(MarkdownText, { text, streaming, labels: MD_LABELS }))
             : h('div', { style: isAssistant ? S.msgAssistant : S.msgUser }, text),
+          !isAssistant && Array.isArray(message.images) && message.images.length > 0
+            ? h('div', { style: S.msgImages },
+                message.images.map((image, imageIndex) => h(ImageView, {
+                  key: String((image && image.attachmentId) || imageIndex),
+                  image,
+                })),
+              )
+            : null,
           isAssistant
             ? h('div', { style: S.meta },
                 meta,
@@ -1498,10 +1785,12 @@ window.__ModuleLoader__.load({
             ? h('div', { style: { marginBottom: 4 } },
                 h(Btn, { onClick: () => { if (typeof onNavigate === 'function') onNavigate(parentThread.id); setMenu(null) } }, '↑ ' + TXT.parent))
             : null,
-          h('div', { style: S.quote },
-            h('div', { style: S.quoteLabel }, TXT.quote),
-            h('div', { style: S.quoteText }, thread.quote || '—'),
-          ),
+          thread.quote
+            ? h('div', { style: S.quote },
+                h('div', { style: S.quoteLabel }, TXT.quote),
+                h('div', { style: S.quoteText }, thread.quote),
+              )
+            : h('div', { style: { fontSize: 11, color: C.text2 } }, TXT.direct),
         ),
         h('div', {
           ref: messagesRef,
@@ -1514,10 +1803,42 @@ window.__ModuleLoader__.load({
         },
           messages.length > 0
             ? messageNodes
-            : h('div', { style: S.hint }, TXT.newHint),
+            : h('div', { style: S.hint }, thread.quote ? TXT.newHint : TXT.directHint),
         ),
+        pendingImages.length > 0
+          ? h('div', { style: S.imageStrip },
+              pendingImages.map(image => h('div', { key: image.id, style: S.thumb },
+                h('img', { src: image.previewUrl, alt: image.name || TXT.imageAlt, style: S.thumbImg }),
+                h('button', {
+                  type: 'button',
+                  title: TXT.removeImage,
+                  onClick: () => removePendingImage(image.id),
+                  style: S.thumbRemove,
+                }, '×'),
+              )),
+            )
+          : null,
+        pendingImages.length > 0 && !supportsImages
+          ? h('div', { style: { ...S.notice, color: C.warn } }, TXT.imageModelUnsupported)
+          : null,
         notice ? h('div', { style: S.notice }, notice) : null,
-        h('div', { style: S.composerRow },
+        h('div', { style: S.composerRow, onDragOver: onComposerDragOver, onDrop: onComposerDrop },
+          h('input', {
+            ref: fileInputRef,
+            type: 'file',
+            accept: (catalog.imageLimits && Array.isArray(catalog.imageLimits.mediaTypes) && catalog.imageLimits.mediaTypes.length > 0
+              ? catalog.imageLimits.mediaTypes
+              : ['image/png', 'image/jpeg', 'image/webp', 'image/gif']).join(','),
+            multiple: true,
+            style: { display: 'none' },
+            onChange: onPickFiles,
+          }),
+          h(Btn, {
+            onClick: openImagePicker,
+            disabled: busy,
+            title: TXT.addImage,
+            style: S.attachBtn,
+          }, TXT.addImage),
           h('textarea', {
             ref: composerRef,
             value: composer,
@@ -1525,6 +1846,7 @@ window.__ModuleLoader__.load({
             placeholder: TXT.inputPlaceholder,
             onChange: (event) => setComposer(event.target.value),
             onKeyDown: onComposerKey,
+            onPaste: onComposerPaste,
             style: S.textarea,
           }),
           streamingHere
@@ -2045,6 +2367,7 @@ window.__ModuleLoader__.load({
         return list.length ? pickLatestThreadId(list) : null
       })
       const [historyOpen, setHistoryOpen] = useState(false)
+      const [focusTick, setFocusTick] = useState(0)
       const processedRef = useRef(new Set())
       const composerFocusRef = useRef(0)
       const rootRef = useRef(null)
@@ -2069,6 +2392,8 @@ window.__ModuleLoader__.load({
           if (existing) {
             setActiveId(existing.id)
             setHistoryOpen(false)
+            composerFocusRef.current += 1
+            setFocusTick(v => v + 1)
             return
           }
         }
@@ -2078,6 +2403,8 @@ window.__ModuleLoader__.load({
         if (existing) {
           setActiveId(existing.id)
           setHistoryOpen(false)
+          composerFocusRef.current += 1
+          setFocusTick(v => v + 1)
           return
         }
         const thread = createThread(sessionId, { quote, parentThreadId: typeof payload.parentThreadId === 'string' ? payload.parentThreadId : null, requestId })
@@ -2085,6 +2412,7 @@ window.__ModuleLoader__.load({
         setActiveId(thread.id)
         setHistoryOpen(false)
         composerFocusRef.current += 1
+        setFocusTick(v => v + 1)
       }, [params, revision, sessionId])
 
       useEffect(() => {
@@ -2109,7 +2437,18 @@ window.__ModuleLoader__.load({
           cancelAnimationFrame(frame)
           if (timer) window.clearTimeout(timer)
         }
-      }, [activeId])
+      }, [activeId, focusTick])
+
+      function startDirect() {
+        const list = getThreads(sessionId)
+        const empty = list.find(t => !t.parentThreadId && !t.quote && t.messages.length === 0)
+        const thread = empty || createThread(sessionId, { quote: '', direct: true })
+        if (!thread) return
+        setActiveId(thread.id)
+        setHistoryOpen(false)
+        composerFocusRef.current += 1
+        setFocusTick(v => v + 1)
+      }
 
       function handleDelete(threadId) {
         const removed = removeThread(sessionId, threadId)
@@ -2123,7 +2462,7 @@ window.__ModuleLoader__.load({
       const historyRows = rows.map(row => h('div', { key: row.thread.id, style: { ...S.historyRow, paddingLeft: 2 + row.depth * 12 } },
         h('button', {
           type: 'button',
-          title: row.thread.quote || '',
+          title: row.thread.quote || TXT.direct,
           onClick: () => { setActiveId(row.thread.id); setHistoryOpen(false) },
           style: {
             flex: 1, minWidth: 0, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -2138,7 +2477,10 @@ window.__ModuleLoader__.load({
       return h('div', { ref: rootRef, style: S.root, 'data-dsh-followup': '', 'data-dsh-followup-session': String(sessionId || '') },
         h('div', { style: S.header },
           h('div', { style: S.title }, TXT.tabTitle),
-          h(Btn, { onClick: () => setHistoryOpen(v => !v), title: TXT.history }, TXT.history + ' (' + String(threads.length) + ')'),
+          h('div', { style: S.headerActions },
+            h(Btn, { onClick: startDirect, title: TXT.directAsk }, TXT.directAsk),
+            h(Btn, { onClick: () => setHistoryOpen(v => !v), title: TXT.history }, TXT.history + ' (' + String(threads.length) + ')'),
+          ),
         ),
         historyOpen
           ? h('div', { style: S.history },
@@ -2147,6 +2489,7 @@ window.__ModuleLoader__.load({
         !active
           ? h('div', { style: S.welcome },
               h('div', null, TXT.newHint),
+              h('div', { style: { marginTop: 8 } }, h(Btn, { primary: true, onClick: startDirect }, TXT.directAsk)),
             )
           : h(ThreadView, {
               key: active.id,

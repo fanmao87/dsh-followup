@@ -2,8 +2,9 @@
  * dsh-followup host half.
  *
  * A small, dependency-free web API mounted under /followup/api:
- *  - POST /followup/api/catalog  → providers, models, reasoning efforts, context windows
- *  - POST /followup/api/ask      → NDJSON stream of a follow-up answer
+ *  - POST /followup/api/catalog  → providers, models, reasoning efforts, context windows, image limits
+ *  - POST /followup/api/ask      → NDJSON stream of a follow-up answer (text + optional images)
+ *  - POST /followup/api/image    → read a stored image attachment as base64 for display
  *
  * The ask route reads the main session's current model surface through
  * `ctx.sessionQuery.readSurface`, never writes a session event and never opens
@@ -16,8 +17,9 @@ export const name = 'dsh-followup'
 export const inject = ['webServer', 'sessionQuery', 'llm', 'loader']
 
 const API_PREFIX = '/followup/api'
-const MAX_BODY_BYTES = 1 << 20
+const MAX_BODY_BYTES = 32 * 1024 * 1024
 const MAX_OUTPUT_TOKENS = 2048
+const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
 // ────────────────────────────────────────────────────────────────────────────
 // Errors & wire helpers
@@ -83,6 +85,64 @@ function requireString(payload, key) {
     throw new ApiError('bad-request', `missing or invalid "${key}"`)
   }
   return value
+}
+
+function normalizeImageRef(value) {
+  if (value === null || typeof value !== 'object') return null
+  if (typeof value.attachmentId !== 'string' || value.attachmentId.trim() === '') return null
+  if (typeof value.mediaType !== 'string' || !IMAGE_MEDIA_TYPES.includes(value.mediaType)) return null
+  const bytes = Number(value.bytes)
+  const width = Number(value.width)
+  const height = Number(value.height)
+  if (!Number.isFinite(bytes) || bytes < 0 || !Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) return null
+  const ref = {
+    attachmentId: value.attachmentId,
+    mediaType: value.mediaType,
+    bytes: Math.trunc(bytes),
+    width: Math.trunc(width),
+    height: Math.trunc(height),
+  }
+  if (typeof value.name === 'string' && value.name.trim() !== '') ref.name = clipText(value.name, 200)
+  if (value.originalDimensions !== null && typeof value.originalDimensions === 'object') {
+    const ow = Number(value.originalDimensions.width)
+    const oh = Number(value.originalDimensions.height)
+    if (Number.isFinite(ow) && ow > 0 && Number.isFinite(oh) && oh > 0) {
+      ref.originalDimensions = { width: Math.trunc(ow), height: Math.trunc(oh) }
+    }
+  }
+  return ref
+}
+
+function normalizeImageRefs(value, limit = 16) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  for (const item of value.slice(-limit)) {
+    const ref = normalizeImageRef(item)
+    if (ref) out.push(ref)
+  }
+  return out
+}
+
+function normalizeEncodedImages(value) {
+  if (!Array.isArray(value) || value.length === 0) return []
+  if (value.length > 16) throw new ApiError('bad-request', 'too many images in one message')
+  const out = []
+  for (const item of value) {
+    if (item === null || typeof item !== 'object') throw new ApiError('bad-request', 'invalid image entry')
+    if (typeof item.mediaType !== 'string' || !IMAGE_MEDIA_TYPES.includes(item.mediaType)) {
+      throw new ApiError('bad-request', 'unsupported image media type')
+    }
+    if (typeof item.data !== 'string' || item.data.trim() === '') {
+      throw new ApiError('bad-request', 'missing image data')
+    }
+    out.push({
+      type: 'image',
+      mediaType: item.mediaType,
+      data: item.data,
+      ...(typeof item.name === 'string' && item.name.trim() !== '' ? { name: clipText(item.name, 200) } : {}),
+    })
+  }
+  return out
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -278,6 +338,7 @@ function labelsOf(locale) {
       historyLabel: 'Previous exchange:',
       questionLabel: '[New question]',
       none: '(empty)',
+      imagesAttached: n => `[${String(n)} attached image${n === 1 ? '' : 's'}]`,
     }
   }
   return {
@@ -291,19 +352,23 @@ function labelsOf(locale) {
     historyLabel: '此前对话：',
     questionLabel: '【用户的新问题】',
     none: '（空）',
+    imagesAttached: n => `[附图 ${String(n)} 张]`,
   }
 }
 
 function systemPrompt(locale) {
   if (locale === 'en') {
-    return 'You help the user understand a conversation they are reading. The user selected a passage and asks a follow-up question. Answer using only the supplied main-conversation context, follow-up thread history, and quoted text. Do not invent facts that are absent from the context; if information is missing, say what is missing. Be direct, accurate, and concise, and reply in the same language as the user\'s question.'
+    return 'You help the user understand a conversation they are reading or answer a direct question. The user may quote a passage, ask directly, or attach images. Answer using only the supplied main-conversation context, follow-up thread history, quoted text, and any images attached to the message. Do not invent facts that are absent from the context; if information is missing, say what is missing. Be direct, accurate, and concise, and reply in the same language as the user\'s question.'
   }
-  return '你负责帮助用户理解其正在阅读的主对话。用户选中了一段内容并向你追问。请依据提供的主会话上下文、追问线程历史以及引用原文来回答。不要编造上下文中没有的事实；如果信息不足，请说明缺少什么。回答要直接、准确、简洁，并使用与用户问题相同的语言。'
+  return '你负责帮助用户理解其正在阅读的主对话，或回答用户直接提出的问题。用户可能选中了一段内容、直接提问，或随消息附带图片。请依据提供的主会话上下文、追问线程历史、引用原文以及随消息附带的图片来回答。不要编造上下文中没有的事实；如果信息不足，请说明缺少什么。回答要直接、准确、简洁，并使用与用户问题相同的语言。'
 }
 
 function formatMessages(messages, labels) {
   return messages
-    .map(m => `${m.role === 'user' ? labels.roleUser : labels.roleAssistant}${m.text}`)
+    .map((m) => {
+      const suffix = Array.isArray(m.images) && m.images.length > 0 ? ` ${labels.imagesAttached(m.images.length)}` : ''
+      return `${m.role === 'user' ? labels.roleUser : labels.roleAssistant}${m.text}${suffix}`
+    })
     .join('\n\n')
 }
 
@@ -331,7 +396,11 @@ function buildPrompt(data, system, contextWindow) {
     const cost = estimateTokens(text) + 12
     if (usedThread + cost > threadBudget) break
     usedThread += cost
-    pickedHistory.unshift({ role: item.role, text })
+    pickedHistory.unshift({
+      role: item.role,
+      text,
+      ...(Array.isArray(item.images) && item.images.length > 0 ? { images: normalizeImageRefs(item.images) } : {}),
+    })
   }
 
   const pickedAncestors = []
@@ -389,7 +458,13 @@ function buildPrompt(data, system, contextWindow) {
   }
   parts.push(current.join('\n'))
   parts.push(`${labels.questionLabel}\n${question}`)
-  return parts.join('\n\n')
+  const imageCount = typeof data.imageCount === 'number' && Number.isFinite(data.imageCount) ? Math.max(0, Math.trunc(data.imageCount)) : 0
+  if (imageCount > 0) parts.push(labels.imagesAttached(imageCount))
+  const historyImages = []
+  for (const item of pickedHistory) {
+    if (Array.isArray(item.images)) historyImages.push(...item.images)
+  }
+  return { prompt: parts.join('\n\n'), historyImages }
 }
 
 function normalizeMessages(value, maxItems, maxChars) {
@@ -401,7 +476,8 @@ function normalizeMessages(value, maxItems, maxChars) {
     if (role === null || typeof item.text !== 'string') continue
     const text = clipText(item.text, maxChars)
     if (text.trim() === '') continue
-    out.push({ role, text })
+    const images = role === 'user' ? normalizeImageRefs(item.images) : []
+    out.push({ role, text, ...(images.length > 0 ? { images } : {}) })
   }
   return out
 }
@@ -413,20 +489,23 @@ function normalizeAncestors(value) {
     if (item === null || typeof item !== 'object') continue
     out.push({
       quote: typeof item.quote === 'string' ? clipText(item.quote, 4000) : '',
-      messages: normalizeMessages(item.messages, 40, 3000),
+      messages: normalizeMessages(item.messages, 40, 3000).map(m => ({ role: m.role, text: m.text })),
     })
   }
   return out
 }
 
-function userMessage(text) {
+function userMessage(text, images = []) {
   const id = globalThis.crypto?.randomUUID
     ? globalThis.crypto.randomUUID()
     : `fu-${String(Date.now())}-${Math.random().toString(36).slice(2)}`
   return {
     id,
     role: 'user',
-    content: [{ type: 'text', text }],
+    content: [
+      { type: 'text', text },
+      ...images.map(attachment => ({ type: 'image', attachment })),
+    ],
     source: { kind: 'plugin', plugin: 'dsh-followup' },
   }
 }
@@ -464,8 +543,10 @@ async function buildCatalog(ctx) {
         if (!model || typeof model.id !== 'string') continue
         let reasoning = null
         let contextWindow = null
+        let inputModalities = Array.isArray(model.inputModalities) ? model.inputModalities : []
         try {
           const info = await ctx.llm.resolveModelInfo(provider.id, model.id)
+          if (info && Array.isArray(info.inputModalities)) inputModalities = info.inputModalities
           const src = info?.reasoning
           if (src && Array.isArray(src.efforts)) {
             const efforts = src.efforts
@@ -489,6 +570,9 @@ async function buildCatalog(ctx) {
           ...(typeof model.description === 'string' && model.description !== '' ? { description: model.description } : {}),
           reasoning,
           contextWindow,
+          inputModalities: Array.isArray(inputModalities)
+            ? inputModalities.filter(value => typeof value === 'string')
+            : [],
         })
       }
       groups.push({
@@ -520,7 +604,22 @@ async function buildCatalog(ctx) {
       }
     }
   } catch { /* no default-model service on this host */ }
-  return { groups, default: defaultSelection, failures }
+  let limits = null
+  try {
+    const attachments = ctx.get('attachments')
+    const src = attachments && attachments.imageLimits
+    if (src && typeof src === 'object') {
+      limits = {
+        maxImageBytes: Number(src.maxImageBytes) || 0,
+        maxImagesPerMessage: Number(src.maxImagesPerMessage) || 0,
+        maxMessageImageBytes: Number(src.maxMessageImageBytes) || 0,
+        maxImagePixels: Number(src.maxImagePixels) || 0,
+        maxImageDimension: Number(src.maxImageDimension) || 0,
+        mediaTypes: Array.isArray(src.mediaTypes) ? src.mediaTypes.slice() : [],
+      }
+    }
+  } catch { /* image attachments are optional */ }
+  return { groups, default: defaultSelection, failures, limits }
 }
 
 async function handleAsk(ctx, payload, req, res) {
@@ -540,6 +639,47 @@ async function handleAsk(ctx, payload, req, res) {
   const locale = record.locale === 'en' ? 'en' : 'zh'
   const history = normalizeMessages(record.history, 80, 4000)
   const ancestorThreads = normalizeAncestors(record.ancestorThreads)
+  const encodedImages = normalizeEncodedImages(record.images)
+  const requestedImageRefs = normalizeImageRefs(record.imageRefs)
+  const wantsImages = encodedImages.length > 0 || requestedImageRefs.length > 0
+
+  let modelInfo = null
+  try {
+    modelInfo = await ctx.llm.resolveModelInfo(model.provider, model.model)
+  } catch { /* capability unknown → image input is refused below */ }
+  const contextWindow = typeof modelInfo?.context?.contextWindow === 'number' ? modelInfo.context.contextWindow : null
+  const modelInputs = Array.isArray(modelInfo?.inputModalities) ? modelInfo.inputModalities : []
+  if (wantsImages && !modelInputs.includes('image')) {
+    throw new ApiError('image-model-unsupported', locale === 'en'
+      ? 'The selected model does not accept image input. Choose a vision-capable model.'
+      : '当前模型不支持图片输入，请选择支持图片的模型。', 400)
+  }
+
+  let currentImages = []
+  if (wantsImages) {
+    const attachments = ctx.get('attachments')
+    if (!attachments || typeof attachments.admitPromptContent !== 'function') {
+      throw new ApiError('attachments-unavailable', locale === 'en'
+        ? 'Image attachments are unavailable on this DSH host.'
+        : '当前 DSH 不支持图片附件。', 400)
+    }
+    const parts = [
+      ...requestedImageRefs.map(ref => ({
+        type: 'image',
+        attachment: ref,
+        encodedBytes: Number.isFinite(ref.bytes) ? ref.bytes : 0,
+      })),
+      ...encodedImages,
+    ]
+    try {
+      const admitted = await attachments.admitPromptContent(parts)
+      currentImages = admitted
+        .filter(part => part && part.type === 'image' && part.attachment)
+        .map(part => part.attachment)
+    } catch (error) {
+      throw new ApiError('image-refused', messageOf(error), 400)
+    }
+  }
 
   let mainSegments = []
   try {
@@ -549,21 +689,18 @@ async function handleAsk(ctx, payload, req, res) {
     console.warn('[dsh-followup] readSurface failed; answering without the main context:', error)
   }
 
-  let contextWindow = null
-  try {
-    const info = await ctx.llm.resolveModelInfo(model.provider, model.model)
-    if (typeof info?.context?.contextWindow === 'number') contextWindow = info.context.contextWindow
-  } catch { /* unknown window → conservative default */ }
-
   const system = systemPrompt(locale)
-  const prompt = buildPrompt({
+  const built = buildPrompt({
     locale,
     question,
     quote,
     history,
     ancestorThreads,
     mainSegments,
+    imageCount: currentImages.length,
   }, system, contextWindow)
+  const prompt = built.prompt
+  const imageBlocks = [...built.historyImages, ...currentImages]
 
   const controller = new AbortController()
   const onClose = () => {
@@ -585,12 +722,14 @@ async function handleAsk(ctx, payload, req, res) {
     } catch { /* peer already gone */ }
   }
 
+  if (currentImages.length > 0) send({ type: 'images', images: currentImages })
+
   let terminal = false
   try {
     const chunks = ctx.llm.stream({
       provider: model.provider,
       model: model.model,
-      messages: [userMessage(prompt)],
+      messages: [userMessage(prompt, imageBlocks)],
       system,
       maxTokens: MAX_OUTPUT_TOKENS,
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
@@ -627,6 +766,35 @@ async function handleAsk(ctx, payload, req, res) {
   }
 }
 
+function recordLocale(payload) {
+  return payload !== null && typeof payload === 'object' && payload.locale === 'en' ? 'en' : 'zh'
+}
+
+async function handleImage(ctx, payload, locale) {
+  const record = payload !== null && typeof payload === 'object' ? payload : {}
+  const ref = normalizeImageRef(record.ref)
+  if (!ref) throw new ApiError('bad-request', 'missing or invalid "ref"')
+  const attachments = ctx.get('attachments')
+  if (!attachments || typeof attachments.readImage !== 'function') {
+    throw new ApiError('attachments-unavailable', locale === 'en'
+      ? 'Image attachments are unavailable on this DSH host.'
+      : '当前 DSH 不支持图片附件。', 400)
+  }
+  let stored
+  try {
+    stored = await attachments.readImage(ref)
+  } catch (error) {
+    throw new ApiError('image-unavailable', messageOf(error), 404)
+  }
+  if (!stored || !(stored.data instanceof Uint8Array)) {
+    throw new ApiError('image-unavailable', 'the stored image could not be read', 404)
+  }
+  return {
+    ref: normalizeImageRef(stored.ref) || ref,
+    data: Buffer.from(stored.data).toString('base64'),
+  }
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // Plugin entry
 // ────────────────────────────────────────────────────────────────────────────
@@ -659,6 +827,7 @@ export function apply(ctx) {
       let method
       if (pathname === `${API_PREFIX}/catalog`) method = 'catalog'
       else if (pathname === `${API_PREFIX}/ask`) method = 'ask'
+      else if (pathname === `${API_PREFIX}/image`) method = 'image'
       if (method === undefined) {
         writeJson(res, 404, { ok: false, error: { code: 'not-found', message: 'unknown followup API method' } })
         return
@@ -667,6 +836,8 @@ export function apply(ctx) {
         const payload = await readJsonBody(req)
         if (method === 'catalog') {
           writeOk(res, await buildCatalog(ctx))
+        } else if (method === 'image') {
+          writeOk(res, await handleImage(ctx, payload, recordLocale(payload)))
         } else {
           await handleAsk(ctx, payload, req, res)
         }
