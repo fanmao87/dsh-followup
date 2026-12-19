@@ -2,6 +2,14 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.7] — 2026-12-19
+
+### Added
+
+- **直接提问**：追问面板顶部新增「直接提问」按钮，空面板也可以从欢迎页直接开始；直接提问的线程没有引用卡片，沿用相同的上下文、模型与推理强度设置。
+- **图片追问**：输入框旁新增「图片」按钮，支持选择文件、粘贴或拖入图片；发送前显示缩略图并可移除；图片按 DSH `attachments` 服务的限制校验，并在模型不支持图片输入时提示。
+- 图片保存在 DSH 的附件存储中；线程只记录 `ImageAttachmentRef`，历史消息中的图片会随下一次提问一起提供给模型。新增 `POST /followup/api/image` 用于读取并显示已存储的图片；`/catalog` 现在返回每个模型的 `inputModalities` 和图片大小限制。
+
 ## [0.2.6] — 2026-12-17
 
 ### Changed

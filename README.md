@@ -6,6 +6,8 @@ DSH Web 插件：在对话里用**左键选中文本**，松开后会在原生�
 
 - **主聊天（左键选区）**：用左键拖选或键盘选中文本，原生「引用文本」按钮出现时，其右侧并列显示「追问」按钮（不改写选区交互，也不改右键菜单）。点击「追问」会通过右侧栏服务在对应会话里展开并聚焦「追问」页签，面板已有的页签会直接收到新的追问参数并新建线程，随后光标自动进入该线程的输入框。**不会自动弹出浮窗**——浮窗只由你手动拖出页签或选择「浮窗追问」创建。
 - **右侧栏「追问」页签**：单面板 + 面板内历史线程列表（可折叠、树形缩进、悬停显示引用）。
+- **直接提问**：面板顶部提供 **「直接提问」** 按钮；没有选中文本也可以新建一个不带引用的线程，空面板的欢迎页同样可以直接开始。
+- **图片追问**：输入框左侧的 **「图片」** 按钮可选择图片，也可以直接粘贴（Ctrl+V）或把图片拖进输入框；发送前显示缩略图并可移除。图片大小、数量、格式限制来自 DSH `attachments` 服务；当前模型 `inputModalities` 不支持 `image` 时会阻止发送并提示。已发送的图片通过 `/followup/api/image` 读取显示，保存在 DSH 附件存储中，线程里只保留引用。
 - **模型与推理强度**：位于输入框**下方**；每个追问线程独立选择模型与推理强度（选项来自模型能力目录，不支持的模型显示「不支持」）；新线程默认推理强度为 **low**（模型支持时）。
 - **流式回答**（NDJSON 逐行推送）、停止、错误重试；回答使用 DSH 内置 Markdown 渲染器显示（标题、列表、代码块、表格等；代码块带复制按钮，流式时稳定缓存）。
 - **阅读位置**：流式回答超过可视高度后**不会自动追着底部滚动**；发送问题（或打开线程）后会把最新的提问定位在消息区顶部，回答在下方继续增长。手动滚动、滚轮或按键后即解除自动定位。
@@ -46,7 +48,7 @@ plugin_manager action=install_bundle target="<dsh-followup 目录的绝对路径
 | --- | --- |
 | `package.json` | 插件元数据：`dsh.bundle.patch`、`dsh.client`（web 端、依赖的 UI 插件包）、`exports`（`./client`、`./locale/*.json`、`./icon`） |
 | `cordis.patch.yml` | bundle patch：插入 `dsh-followup` 插件行 |
-| `index.js` | Host 半区（纯 ESM）：`/followup/api/catalog`、`/followup/api/ask`；信任围栏；模型目录；用 `ctx.llm.stream` 直连 LLM 流式输出 |
+| `index.js` | Host 半区（纯 ESM）：`/followup/api/catalog`、`/followup/api/ask`、`/followup/api/image`；信任围栏；模型目录与图片限制；用 `ctx.llm.stream` 直连 LLM 流式输出 |
 | `client.js` | Client 半区（手写 loader 模块，无构建）：主聊天左键选区「追问」按钮、右侧栏页签 `followup`、面板/浮窗 UI、共享线程与浮窗存储 |
 | `locale/zh.json`、`locale/en.json` | 插件标题与描述 |
 | `icon.svg` | 插件图标 |
@@ -58,8 +60,9 @@ plugin_manager action=install_bundle target="<dsh-followup 目录的绝对路径
 
 两个路由都只接受 `POST`，需要 DSH 侧 `webServer` 的信任校验（loopback / trustedHosts / Origin 同源等），并返回统一信封 `{ ok: true, value }` / `{ ok: false, error: { code, message } }`（`/ask` 读流前失败才会返回 JSON 错误）。
 
-- `POST /followup/api/catalog`：返回 `{ default, routableProviders, groups: [{ id, name, models: [{ id, name, reasoning?: { efforts: [{ id, name, description? }], defaultEffort? }, ... }] }], failures }`。
-- `POST /followup/api/ask`：请求 `{ sessionId, quote, question, model: { provider, model, reasoningEffort? }, history, ancestorThreads, locale }`；`200` 时响应 `Content-Type: application/x-ndjson`，事件行为 `{"type":"delta","text":"..."}` / `{"type":"done","reason":"..."}` / `{"type":"aborted"}` / `{"type":"error","message":"..."}`。客户端断开或请求中止会 abort 上游 LLM 流。
+- `POST /followup/api/catalog`：返回 `{ default, routableProviders, groups: [{ id, name, models: [{ id, name, inputModalities: [...], reasoning?: { efforts: [{ id, name, description? }], defaultEffort? }, ... }] }], failures, limits: { maxImageBytes, maxImagesPerMessage, maxMessageImageBytes, maxImagePixels, maxImageDimension, mediaTypes } | null }`。
+- `POST /followup/api/ask`：请求 `{ sessionId, quote, question, model: { provider, model, reasoningEffort? }, history, ancestorThreads, locale, images?: [{ mediaType, data, name? }], imageRefs?: [{ attachmentId, mediaType, bytes, width, height, name? }] }`；`200` 时响应 `Content-Type: application/x-ndjson`，事件行为 `{"type":"delta","text":"..."}` / `{"type":"images","images":[...]}` / `{"type":"done","reason":"..."}` / `{"type":"aborted"}` / `{"type":"error","message":"..."}`。客户端断开或请求中止会 abort 上游 LLM 流。
+- `POST /followup/api/image`：请求 `{ ref: ImageAttachmentRef, locale }`；返回 `{ ref, data }`（base64），用于在面板/浮窗中显示已发送的图片。
 
 ## 已知限制
 
