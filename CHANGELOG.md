@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.8] — 2026-12-19
+
+### Changed
+
+- 追问面板与浮窗里的消息布局：用户提问**靠右显示**，并带有明显的圆角消息框（背景、边框与内边距）；助手回答仍靠左显示。图片消息也放在右侧消息框内。
+
 ## [0.2.7] — 2026-12-19
 
 ### Added
