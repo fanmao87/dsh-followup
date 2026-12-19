@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.9] — 2026-12-19
+
+### Changed
+
+- 用户消息的文字更大、更醒目（14px、中等字重）。
+
 ## [0.2.8] — 2026-12-19
 
 ### Changed
