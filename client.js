@@ -2582,15 +2582,19 @@ window.__ModuleLoader__.load({
       if (typeof document === 'undefined' || typeof window === 'undefined') return () => {}
       const EDGE = 6
       const CORNER = 12
+      // Native CSSStyleDeclaration does not add `px` to numeric lengths the way
+      // React's style prop does: assigning `{ width: 6 }` drops the declaration
+      // and leaves a zero-size grip. Keep every length as an explicit CSS value.
+      const px = (value) => String(value) + 'px'
       const handles = [
-        { mode: 'n', style: { top: 0, left: 12, right: 12, height: EDGE, cursor: 'ns-resize' } },
-        { mode: 's', style: { bottom: 0, left: 12, right: 12, height: EDGE, cursor: 'ns-resize' } },
-        { mode: 'e', style: { right: 0, top: 12, bottom: 12, width: EDGE, cursor: 'ew-resize' } },
-        { mode: 'w', style: { left: 0, top: 12, bottom: 12, width: EDGE, cursor: 'ew-resize' } },
-        { mode: 'nw', style: { left: 0, top: 0, width: CORNER, height: CORNER, cursor: 'nwse-resize' } },
-        { mode: 'ne', style: { right: 0, top: 0, width: CORNER, height: CORNER, cursor: 'nesw-resize' } },
-        { mode: 'sw', style: { left: 0, bottom: 0, width: CORNER, height: CORNER, cursor: 'nesw-resize' } },
-        { mode: 'se', style: { right: 0, bottom: 0, width: CORNER, height: CORNER, cursor: 'nwse-resize' } },
+        { mode: 'n', style: { top: px(0), left: px(12), right: px(12), height: px(EDGE), cursor: 'ns-resize' } },
+        { mode: 's', style: { bottom: px(0), left: px(12), right: px(12), height: px(EDGE), cursor: 'ns-resize' } },
+        { mode: 'e', style: { right: px(0), top: px(12), bottom: px(12), width: px(EDGE), cursor: 'ew-resize' } },
+        { mode: 'w', style: { left: px(0), top: px(12), bottom: px(12), width: px(EDGE), cursor: 'ew-resize' } },
+        { mode: 'nw', style: { left: px(0), top: px(0), width: px(CORNER), height: px(CORNER), cursor: 'nwse-resize' } },
+        { mode: 'ne', style: { right: px(0), top: px(0), width: px(CORNER), height: px(CORNER), cursor: 'nesw-resize' } },
+        { mode: 'sw', style: { left: px(0), bottom: px(0), width: px(CORNER), height: px(CORNER), cursor: 'nesw-resize' } },
+        { mode: 'se', style: { right: px(0), bottom: px(0), width: px(CORNER), height: px(CORNER), cursor: 'nwse-resize' } },
       ]
       const live = new Set()
       let stopped = false
