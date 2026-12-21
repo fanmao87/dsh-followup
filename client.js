@@ -2223,9 +2223,29 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function FloatsOverlay() {
-      const windows = useFloats()
+    function FloatsOverlay(props) {
+      const allWindows = useFloats()
       const catalog = useCatalog()
+      const api = props && props.sessionApi ? props.sessionApi : null
+      const [sessionId, setSessionId] = useState(() => (api ? api.read() : null))
+      useEffect(() => {
+        if (!api) return undefined
+        const sync = () => setSessionId(api.read())
+        let off = null
+        try { off = api.subscribe(sync) } catch (error) {
+          console.warn('[dsh-followup] watching the current session failed:', error)
+        }
+        sync()
+        return () => {
+          if (typeof off === 'function') {
+            try { off() } catch { /* ignore */ }
+          }
+        }
+      }, [api])
+      // Plugin-created floats belong to the Session whose thread they quote.
+      // Keep them persisted while another Session is open, but only show the
+      // floats of the Session currently on screen.
+      const windows = sessionId === null ? [] : allWindows.filter(win => win.sessionId === sessionId)
       if (windows.length === 0) return null
       // Ascending z order keeps DOM order aligned with stacking order; each
       // window still carries its own inline z-index and clicking raises it.
@@ -2787,6 +2807,73 @@ window.__ModuleLoader__.load({
         }
         setMainModelReader(readMainModel)
 
+        // The active Session is kept by the ui-workspace navigation selection
+        // store. Root-scope slot trees do not carry a sessionId, so the
+        // floating-window overlay reads it lazily from that store and follows
+        // its updates. The visible conversation marker is only a fallback for
+        // hosts where the service is not available.
+        const readCurrentSessionId = () => {
+          try {
+            const workspace = c.get('uiWorkspace')
+            const selection = workspace && workspace.selection
+            if (selection && typeof selection.getSnapshot === 'function') {
+              const value = selection.getSnapshot()
+              if (value && typeof value.sessionId === 'string' && value.sessionId !== '') return value.sessionId
+            }
+          } catch { /* fall through to the DOM fallback */ }
+          try {
+            const nodes = document.querySelectorAll('[data-conversation-session]')
+            for (const node of nodes) {
+              const id = node.getAttribute('data-conversation-session')
+              if (!id) continue
+              const rect = node.getBoundingClientRect()
+              if (rect.width > 0 && rect.height > 0) return id
+            }
+          } catch { /* ignore */ }
+          return null
+        }
+
+        const subscribeCurrentSessionId = (listener) => {
+          let stopped = false
+          let boundStore = null
+          let offStore = null
+          let offService = null
+          const bind = () => {
+            if (stopped) return
+            let store = null
+            try {
+              const workspace = c.get('uiWorkspace')
+              const selection = workspace && workspace.selection
+              if (selection && typeof selection.subscribe === 'function') store = selection
+            } catch { store = null }
+            if (store === boundStore) return
+            if (offStore) {
+              try { offStore() } catch { /* ignore */ }
+            }
+            boundStore = store
+            offStore = null
+            if (store) {
+              try { offStore = store.subscribe(listener) } catch { offStore = null }
+            }
+            // The workspace service can arrive after this overlay mounts;
+            // notify once when its selection store becomes available.
+            try { listener() } catch { /* ignore */ }
+          }
+          try { offService = c.on('internal/service', bind) } catch { offService = null }
+          bind()
+          return () => {
+            stopped = true
+            if (offStore) {
+              try { offStore() } catch { /* ignore */ }
+            }
+            if (typeof offService === 'function') {
+              try { offService() } catch { /* ignore */ }
+            }
+          }
+        }
+
+        const floatSession = { read: readCurrentSessionId, subscribe: subscribeCurrentSessionId }
+
         // Open (or reveal) the panel in the session that owns the selection and
         // verify that it is actually on screen: the sidebar service can still be
         // mounting, the Session's store can be adopted a tick later, or the
@@ -2942,7 +3029,7 @@ window.__ModuleLoader__.load({
         c.effect(() => slots.inject('shell.overlay', () => slots.register({
           name: 'shell.overlay',
           id: FLOAT_OVERLAY_ID,
-        }, FloatsOverlay)), 'dsh-followup: floating window overlay')
+        }, (props) => h(FloatsOverlay, { ...props, sessionApi: floatSession }))), 'dsh-followup: floating window overlay')
 
         // Right sidebar registration (probed, never injected).
         const installSidebar = () => {
