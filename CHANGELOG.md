@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.13] — 2026-12-21
+
+### Fixed
+
+- 修复从右侧栏拖出的 DSH 原生「追问」浮窗只能从右下角缩放的问题：八个缩放手柄之前用原生 DOM 样式写入了不带单位的数字，浏览器丢弃了宽高和偏移量，手柄实际为 0×0，完全无法点中。现在所有长度都显式带 `px`，四边和四角均可拖动预览大小，松手后写回该会话的浮窗布局。
+
 ## [0.2.12] — 2026-12-21
 
 ### Fixed
