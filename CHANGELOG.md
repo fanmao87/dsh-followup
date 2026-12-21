@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.10] — 2026-12-21
+
+### Added
+
+- 主聊天选区工具栏新增「浮窗追问」按钮，并把原来的「追问」明确为「侧边栏追问」：选中正文文字后可直接选择在侧边栏面板或浮窗中追问；「浮窗追问」会新建线程并直接打开浮窗，自动聚焦输入框。原生的「引用文本」按钮、选区交互和右键菜单保持不变。
+
 ## [0.2.9] — 2026-12-19
 
 ### Changed
