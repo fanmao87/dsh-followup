@@ -2551,6 +2551,198 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Native dockkit floats that host our follow-up panel only offer the
+    // dockkit bottom-right grip. Add our own invisible edge and corner grips to
+    // those floats only (never to other plugins' floats and never to the
+    // standalone floating windows drawn by this plugin). During a drag the
+    // floating panel's own --dsh-dockkit-float-* variables are updated for a
+    // live preview; the final rectangle is committed once on release through
+    // the sidebar-right session store.
+    function installNativeFloatResize(ctx) {
+      if (typeof document === 'undefined' || typeof window === 'undefined') return () => {}
+      const EDGE = 6
+      const CORNER = 12
+      const handles = [
+        { mode: 'n', style: { top: 0, left: 12, right: 12, height: EDGE, cursor: 'ns-resize' } },
+        { mode: 's', style: { bottom: 0, left: 12, right: 12, height: EDGE, cursor: 'ns-resize' } },
+        { mode: 'e', style: { right: 0, top: 12, bottom: 12, width: EDGE, cursor: 'ew-resize' } },
+        { mode: 'w', style: { left: 0, top: 12, bottom: 12, width: EDGE, cursor: 'ew-resize' } },
+        { mode: 'nw', style: { left: 0, top: 0, width: CORNER, height: CORNER, cursor: 'nwse-resize' } },
+        { mode: 'ne', style: { right: 0, top: 0, width: CORNER, height: CORNER, cursor: 'nesw-resize' } },
+        { mode: 'sw', style: { left: 0, bottom: 0, width: CORNER, height: CORNER, cursor: 'nesw-resize' } },
+        { mode: 'se', style: { right: 0, bottom: 0, width: CORNER, height: CORNER, cursor: 'nwse-resize' } },
+      ]
+      const live = new Set()
+      let stopped = false
+      let frame = 0
+
+      const topBound = () => {
+        try {
+          const root = document.documentElement
+          if (root && root.hasAttribute('data-windows-titlebar') && !root.hasAttribute('data-fullscreen')) {
+            const caption = Number.parseFloat(root.style.getPropertyValue('--dsh-windows-titlebar-height'))
+            return (Number.isFinite(caption) ? caption : 0) + 20
+          }
+        } catch { /* ignore */ }
+        return 0
+      }
+
+      const startResize = (event, mode, el) => {
+        if (event.button !== 0 || typeof event.pointerId !== 'number') return
+        const sessionNode = el.querySelector('[data-dsh-followup-session]')
+        const paneId = el.getAttribute('data-dockkit-float')
+        const sessionId = sessionNode ? sessionNode.getAttribute('data-dsh-followup-session') : null
+        if (!paneId || !sessionId) return
+        let actions = null
+        try {
+          const sidebar = ctx.get('sidebarRight')
+          const adopted = sidebar && sidebar.adopted && typeof sidebar.adopted.get === 'function'
+            ? sidebar.adopted.get(sessionId)
+            : null
+          actions = adopted && adopted.store ? adopted.store.actions : null
+        } catch { actions = null }
+        if (!actions || typeof actions.resizeFloat !== 'function') return
+
+        event.preventDefault()
+        event.stopPropagation()
+        try {
+          if (typeof actions.focusPane === 'function') actions.focusPane(sessionId, paneId)
+        } catch { /* the resize still works without the focus bump */ }
+
+        const start = el.getBoundingClientRect()
+        const startX = event.clientX
+        const startY = event.clientY
+        const startPointer = event.pointerId
+        let moved = false
+        let latest = { x: start.left, y: start.top, w: start.width, h: start.height }
+
+        const writeVars = (rect) => {
+          try {
+            el.style.setProperty('--dsh-dockkit-float-x', rect.x + 'px')
+            el.style.setProperty('--dsh-dockkit-float-y', rect.y + 'px')
+            el.style.setProperty('--dsh-dockkit-float-width', rect.w + 'px')
+            el.style.setProperty('--dsh-dockkit-float-height', rect.h + 'px')
+          } catch { /* ignore */ }
+        }
+        const restoreStart = () => writeVars({ x: start.left, y: start.top, w: start.width, h: start.height })
+
+        const onMove = (ev) => {
+          if (typeof ev.pointerId === 'number' && ev.pointerId !== startPointer) return
+          const vw = window.innerWidth || 1280
+          const vh = window.innerHeight || 800
+          const dx = ev.clientX - startX
+          const dy = ev.clientY - startY
+          const rightEdge = start.left + start.width
+          const bottomEdge = start.top + start.height
+          let x = start.left
+          let y = start.top
+          let w = start.width
+          let h = start.height
+          if (mode.includes('e')) {
+            const maxW = Math.max(1, vw - start.left)
+            w = clampNumber(start.width + dx, Math.min(FLOAT_MIN_W, maxW), maxW)
+          }
+          if (mode.includes('s')) {
+            const maxH = Math.max(1, vh - start.top)
+            h = clampNumber(start.height + dy, Math.min(FLOAT_MIN_H, maxH), maxH)
+          }
+          if (mode.includes('w')) {
+            x = clampNumber(start.left + dx, 0, Math.max(0, rightEdge - FLOAT_MIN_W))
+            w = rightEdge - x
+          }
+          if (mode.includes('n')) {
+            const bound = topBound()
+            y = clampNumber(start.top + dy, bound, Math.max(bound, bottomEdge - FLOAT_MIN_H))
+            h = bottomEdge - y
+          }
+          if (x === latest.x && y === latest.y && w === latest.w && h === latest.h) return
+          latest = { x, y, w, h }
+          moved = true
+          writeVars(latest)
+        }
+
+        const stop = () => {
+          document.removeEventListener('pointermove', onMove)
+          document.removeEventListener('pointerup', finish)
+          document.removeEventListener('pointercancel', finish)
+          live.delete(stop)
+        }
+
+        const finish = (ev) => {
+          if (ev && typeof ev.pointerId === 'number' && ev.pointerId !== startPointer) return
+          stop()
+          if (!moved) return
+          try {
+            actions.resizeFloat(sessionId, paneId, { x: latest.x, y: latest.y, width: latest.w, height: latest.h })
+          } catch (error) {
+            console.warn('[dsh-followup] the native floating window could not be resized:', error)
+            restoreStart()
+          }
+        }
+
+        live.add(stop)
+        document.addEventListener('pointermove', onMove)
+        document.addEventListener('pointerup', finish)
+        document.addEventListener('pointercancel', finish)
+      }
+
+      const attach = (el) => {
+        for (const handle of handles) {
+          const grip = document.createElement('div')
+          grip.setAttribute('data-dsh-followup-native-handle', handle.mode)
+          grip.setAttribute('aria-hidden', 'true')
+          Object.assign(grip.style, {
+            position: 'absolute', zIndex: '40', touchAction: 'none', userSelect: 'none',
+            ...handle.style,
+          })
+          grip.addEventListener('pointerdown', (event) => { startResize(event, handle.mode, el) })
+          el.appendChild(grip)
+        }
+      }
+
+      const sync = () => {
+        if (stopped) return
+        let floats = []
+        try { floats = Array.from(document.querySelectorAll('[data-dockkit-float]')) } catch { return }
+        for (const el of floats) {
+          if (!(el instanceof HTMLElement)) continue
+          if (el.querySelector('[data-dsh-followup-native-handle]') !== null) continue
+          if (el.querySelector('[data-dsh-followup-session]') === null) continue
+          attach(el)
+        }
+      }
+
+      const schedule = () => {
+        if (stopped || frame) return
+        frame = window.requestAnimationFrame(() => {
+          frame = 0
+          if (!stopped) sync()
+        })
+      }
+
+      let observer = null
+      try {
+        observer = new MutationObserver(schedule)
+        observer.observe(document.body || document.documentElement, {
+          childList: true, subtree: true, attributes: true, attributeFilter: ['data-dockkit-float'],
+        })
+      } catch { observer = null }
+      sync()
+
+      return () => {
+        stopped = true
+        if (observer) observer.disconnect()
+        if (frame) {
+          try { window.cancelAnimationFrame(frame) } catch { /* ignore */ }
+          frame = 0
+        }
+        for (const stop of Array.from(live)) stop()
+        try {
+          for (const grip of Array.from(document.querySelectorAll('[data-dsh-followup-native-handle]'))) grip.remove()
+        } catch { /* ignore */ }
+      }
+    }
+
     // ── Plugin activation ───────────────────────────────────────────────────
     function apply(ctx) {
       console.info('[dsh-followup] client applied')
@@ -2735,6 +2927,8 @@ window.__ModuleLoader__.load({
         c.effect(() => installStorageSync(), 'dsh-followup: cross-tab storage sync')
 
         c.effect(() => installFloatFocus(), 'dsh-followup: floating window focus')
+
+        c.effect(() => installNativeFloatResize(c), 'dsh-followup: native floating window resize')
 
         // Main-chat entry: a 「追问」 pill beside the native 「引用文本」 pill on
         // left selection. It never registers a text interaction, so the built-in
