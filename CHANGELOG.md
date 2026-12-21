@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.11] — 2026-12-21
+
+### Fixed
+
+- 从右侧栏拖出的 DSH 原生「追问」浮窗现在也支持用上、下、左、右四条边和四个角（共 8 个手柄）调整大小，不再只有右下角可用；拖动时实时预览，松手后写入该会话的右侧栏浮窗布局。只作用于内含本插件面板的原生浮窗，不影响其他插件或 DSH 自身的浮窗，也不会改动 DSH 源码。
+
 ## [0.2.10] — 2026-12-21
 
 ### Added
