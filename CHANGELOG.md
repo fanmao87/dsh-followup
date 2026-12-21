@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.12] — 2026-12-21
+
+### Fixed
+
+- 追问浮窗跟随所属会话：只显示当前会话的插件浮窗；切换到其他会话时，原会话的浮窗隐藏但保留，切回原会话后恢复（位置、尺寸、内容不变）。不会把其他会话的浮窗带到当前会话，也不影响 DSH 原生浮窗。
+
 ## [0.2.11] — 2026-12-21
 
 ### Fixed
