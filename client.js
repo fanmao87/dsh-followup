@@ -2726,7 +2726,9 @@ window.__ModuleLoader__.load({
         try { floats = Array.from(document.querySelectorAll('[data-dockkit-float]')) } catch { return }
         for (const el of floats) {
           if (!(el instanceof HTMLElement)) continue
+          // Skip if handles already attached
           if (el.querySelector('[data-dsh-followup-native-handle]') !== null) continue
+          // Only attach to floats containing our plugin's session marker
           if (el.querySelector('[data-dsh-followup-session]') === null) continue
           attach(el)
         }
@@ -2747,6 +2749,12 @@ window.__ModuleLoader__.load({
           childList: true, subtree: true, attributes: true, attributeFilter: ['data-dockkit-float'],
         })
       } catch { observer = null }
+      
+      // Fallback: periodic sync to catch late-mounting components inside native floats
+      const intervalId = window.setInterval(() => {
+        if (!stopped) sync()
+      }, 500)
+      
       sync()
 
       return () => {
@@ -2756,6 +2764,7 @@ window.__ModuleLoader__.load({
           try { window.cancelAnimationFrame(frame) } catch { /* ignore */ }
           frame = 0
         }
+        window.clearInterval(intervalId)
         for (const stop of Array.from(live)) stop()
         try {
           for (const grip of Array.from(document.querySelectorAll('[data-dsh-followup-native-handle]'))) grip.remove()
