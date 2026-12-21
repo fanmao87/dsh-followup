@@ -52,6 +52,7 @@ window.__ModuleLoader__.load({
           tabTitle: '追问',
           tabDesc: '选中文本，在当前会话上下文里追问',
           ask: '追问',
+          askSidebar: '侧边栏追问',
           askFloat: '浮窗追问',
           close: '关闭',
           copy: '复制',
@@ -61,7 +62,7 @@ window.__ModuleLoader__.load({
           directAsk: '直接提问',
           direct: '直接提问',
           directHint: '在下方输入你的问题；点击“图片”可添加图片。',
-          newHint: '在对话中选中文本，松开鼠标后点击「追问」即可开始；面板或浮窗里选中文字也可以继续追问。',
+          newHint: '在对话中选中文本，松开鼠标后可选「侧边栏追问」或「浮窗追问」；面板或浮窗里选中文字也可以继续追问。',
           emptyThreads: '还没有追问。',
           addImage: '图片',
           imageAlt: '图片',
@@ -115,6 +116,7 @@ window.__ModuleLoader__.load({
           tabTitle: 'Follow-up',
           tabDesc: 'Ask about selected text with the current conversation as context',
           ask: 'Ask',
+          askSidebar: 'Ask in sidebar',
           askFloat: 'Ask in window',
           close: 'Close',
           copy: 'Copy',
@@ -124,7 +126,7 @@ window.__ModuleLoader__.load({
           directAsk: 'Ask directly',
           direct: 'Direct question',
           directHint: 'Type your question below; click "Image" to attach pictures.',
-          newHint: 'Select text in the conversation and release the mouse, then click "Ask". Selecting text inside a follow-up answer also lets you ask again.',
+          newHint: 'Select text in the conversation and release the mouse, then choose "Ask in sidebar" or "Ask in window". Selecting text inside a follow-up answer also lets you ask again.',
           emptyThreads: 'No follow-ups yet.',
           addImage: 'Image',
           imageAlt: 'Image',
@@ -328,13 +330,29 @@ window.__ModuleLoader__.load({
     function focusThreadComposer(threadId) {
       if (!threadId) return
       const safeId = String(threadId).replace(/["\\]/g, '\\$&')
-      requestAnimationFrame(() => {
+      let tries = 0
+      let timer = 0
+      const attempt = () => {
         try {
           const root = document.querySelector('[data-dsh-followup-thread="' + safeId + '"]')
           const area = root && root.querySelector('textarea')
-          if (area) area.focus()
+          if (area) {
+            area.focus()
+            return true
+          }
         } catch { /* ignore */ }
-      })
+        return false
+      }
+      const tick = () => {
+        if (attempt() || tries >= 20) return
+        tries += 1
+        timer = window.setTimeout(tick, 50)
+      }
+      const frame = requestAnimationFrame(tick)
+      return () => {
+        cancelAnimationFrame(frame)
+        if (timer) window.clearTimeout(timer)
+      }
     }
 
     function lowEffortId(modelInfo) {
@@ -2330,8 +2348,13 @@ window.__ModuleLoader__.load({
 
       if (!bar) return null
 
-      function onAsk() {
-        if (!opener || typeof opener.open !== 'function') {
+      function runAction(kind) {
+        if (!opener) {
+          pressingRef.current = false
+          return
+        }
+        const fn = kind === 'float' ? opener.openFloat : opener.open
+        if (typeof fn !== 'function') {
           pressingRef.current = false
           return
         }
@@ -2342,27 +2365,43 @@ window.__ModuleLoader__.load({
         lastKeyRef.current = ''
         setBar(null)
         try {
-          opener.open(current.sessionId, current.text)
+          fn.call(opener, current.sessionId, current.text)
         } catch (error) {
           console.warn('[dsh-followup] opening the follow-up failed:', error)
         }
       }
 
-      return h('button', {
+      const pillStyle = {
+        padding: '5px 10px', margin: 0, border: 'none', borderRadius: 999,
+        background: 'var(--dsw-alias-button-floating-fill, ' + C.layer2 + ')',
+        color: 'var(--dsw-alias-label-primary, ' + C.text + ')',
+        font: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer', whiteSpace: 'nowrap',
+        boxShadow: '0 2px 8px rgba(0,0,0,0.18)', pointerEvents: 'auto',
+      }
+
+      return h('div', {
         ref: barRef,
-        type: 'button',
-        title: TXT.tabDesc,
         onPointerDown: (event) => { event.preventDefault() },
-        onClick: onAsk,
         style: {
           position: 'fixed', left: bar.left, top: bar.top, transform: 'translateY(-50%)',
-          zIndex: 2147483000, padding: '5px 10px', margin: 0, border: 'none', borderRadius: 999,
-          background: 'var(--dsw-alias-button-floating-fill, ' + C.layer2 + ')',
-          color: 'var(--dsw-alias-label-primary, ' + C.text + ')',
-          font: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer', whiteSpace: 'nowrap',
-          boxShadow: '0 2px 8px rgba(0,0,0,0.18)', pointerEvents: 'auto',
+          zIndex: 2147483000, display: 'flex', alignItems: 'center', gap: 4, pointerEvents: 'auto',
         },
-      }, TXT.ask)
+      },
+        h('button', {
+          type: 'button',
+          key: 'sidebar',
+          title: TXT.tabDesc,
+          onClick: () => runAction('sidebar'),
+          style: pillStyle,
+        }, TXT.askSidebar),
+        h('button', {
+          type: 'button',
+          key: 'float',
+          title: TXT.askFloat,
+          onClick: () => runAction('float'),
+          style: pillStyle,
+        }, TXT.askFloat),
+      )
     }
 
     // ── The right-sidebar panel ─────────────────────────────────────────────
@@ -2650,6 +2689,15 @@ window.__ModuleLoader__.load({
             if (typeof rawText !== 'string' || rawText.trim() === '') return
             const params = { requestId: uid(), quote: clipText(rawText, MAX_QUOTE_CHARS) }
             openPanelFor(sessionId, params)
+          },
+          openFloat(sessionId, rawText) {
+            if (typeof rawText !== 'string' || rawText.trim() === '') return null
+            const quote = clipText(rawText, MAX_QUOTE_CHARS)
+            const thread = createThread(sessionId, { quote })
+            if (!thread) return null
+            const win = openFloat(sessionId, thread.id)
+            focusThreadComposer(thread.id)
+            return win
           },
         }
 
