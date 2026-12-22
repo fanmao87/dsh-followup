@@ -1089,7 +1089,7 @@ window.__ModuleLoader__.load({
         const result = []
         for (const value of list) {
           const win = sanitizeFloatWindow(value)
-          if (win) result.push(win)
+          if (win) result.push({ ...win, ...fitFloatGeometry(win.x, win.y, win.w, win.h) })
         }
         return result
       } catch (error) {
@@ -1174,6 +1174,50 @@ window.__ModuleLoader__.load({
       return Math.max(min, Math.min(value, Math.max(min, max)))
     }
 
+    // The desktop caption leaves a 20px gap, matching the native dockkit floats.
+    function windowsTitlebarInset() {
+      try {
+        const root = typeof document !== 'undefined' ? document.documentElement : null
+        if (root && root.hasAttribute('data-windows-titlebar') && !root.hasAttribute('data-fullscreen')) {
+          const caption = Number.parseFloat(root.style.getPropertyValue('--dsh-windows-titlebar-height'))
+          return (Number.isFinite(caption) ? caption : 0) + 20
+        }
+      } catch { /* ignore */ }
+      return 0
+    }
+
+    // Custom floating windows must stay below both the desktop caption and the DSH
+    // top bar. The top bar owns dragging/chrome, so a follow-up window overlapping
+    // it loses its move and close hit targets. Leave an 8px gap below that header.
+    function floatTopInset() {
+      let inset = windowsTitlebarInset()
+      try {
+        const headers = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('header') : []
+        for (const el of headers) {
+          if (!el || typeof el.closest !== 'function') continue
+          if (el.closest('[data-dsh-followup-float], [data-dockkit-float]')) continue
+          const rect = el.getBoundingClientRect()
+          if (rect.width < 120 || rect.height <= 0 || rect.top < 0 || rect.top > 160 || rect.bottom > 240) continue
+          inset = Math.max(inset, rect.bottom + 8)
+        }
+      } catch { /* ignore */ }
+      return inset
+    }
+
+    function fitFloatGeometry(x, y, w, h) {
+      const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
+      const vh = (typeof window !== 'undefined' && window.innerHeight) || 800
+      const top = floatTopInset()
+      const width = Math.min(Math.max(FLOAT_MIN_W, w), Math.max(FLOAT_MIN_W, vw))
+      const height = Math.min(Math.max(FLOAT_MIN_H, h), Math.max(FLOAT_MIN_H, vh - top))
+      return {
+        x: clampNumber(x, 0, Math.max(0, vw - width)),
+        y: clampNumber(y, top, Math.max(top, vh - height)),
+        w: width,
+        h: height,
+      }
+    }
+
     function openFloat(sessionId, threadId) {
       if (!findThread(sessionId, threadId)) return null
       const existing = floatStore.windows.find(w => w.sessionId === sessionId && w.threadId === threadId)
@@ -1187,7 +1231,8 @@ window.__ModuleLoader__.load({
       const h = Math.min(FLOAT_DEFAULT_H, Math.max(FLOAT_MIN_H, vh - 80))
       const step = (floatStore.windows.length % 6) * 24
       const x = clampNumber(90 + step, 8, vw - w - 8)
-      const y = clampNumber(70 + step, 8, vh - h - 8)
+      const minY = floatTopInset() + 8
+      const y = clampNumber(70 + step, minY, Math.max(minY, vh - h - 8))
       const win = { id: uid(), sessionId, threadId, x, y, w, h, z: nextFloatZ() }
       mutateFloats(prev => [...prev, win])
       return win
@@ -1916,42 +1961,77 @@ window.__ModuleLoader__.load({
       const thread = threads.find(t => t.id === win.threadId) || null
       const cleanupRef = useRef(null)
 
-      function fitGeometry(x, y, w, h) {
-        const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
-        const vh = (typeof window !== 'undefined' && window.innerHeight) || 800
-        const width = Math.min(Math.max(FLOAT_MIN_W, w), Math.max(FLOAT_MIN_W, vw))
-        const height = Math.min(Math.max(FLOAT_MIN_H, h), Math.max(FLOAT_MIN_H, vh))
-        return {
-          x: clampNumber(x, 0, Math.max(0, vw - width)),
-          y: clampNumber(y, 0, Math.max(0, vh - height)),
-          w: width,
-          h: height,
-        }
-      }
-
-      const [geometry, setGeometry] = useState(() => fitGeometry(win.x, win.y, win.w, win.h))
-
-      useEffect(() => {
-        setGeometry((prev) => {
-          const next = fitGeometry(win.x, win.y, win.w, win.h)
-          return prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h ? prev : next
-        })
-      }, [win.x, win.y, win.w, win.h])
+      const [geometry, setGeometry] = useState(() => fitFloatGeometry(win.x, win.y, win.w, win.h))
 
       useEffect(() => {
         if (!thread) closeFloat(win.id)
       }, [thread, win.id])
 
       useEffect(() => {
-        const onResize = () => {
-          setGeometry((prev) => {
-            const next = fitGeometry(prev.x, prev.y, prev.w, prev.h)
-            return prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h ? prev : next
+        let cancelled = false
+        let raf = 0
+        let observer = null
+        const timers = []
+        const observed = new Set()
+
+        const settle = () => {
+          if (cancelled || cleanupRef.current) return
+          const next = fitFloatGeometry(win.x, win.y, win.w, win.h)
+          setGeometry((prev) => (
+            prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h ? prev : next
+          ))
+          if (next.x !== win.x || next.y !== win.y || next.w !== win.w || next.h !== win.h) {
+            updateFloatGeometry(win.id, next)
+          }
+        }
+
+        const schedule = () => {
+          if (cancelled || raf) return
+          if (typeof window.requestAnimationFrame !== 'function') { settle(); return }
+          raf = window.requestAnimationFrame(() => {
+            raf = 0
+            bindHeaders()
+            settle()
           })
         }
+
+        const bindHeaders = () => {
+          if (!observer) return
+          try {
+            for (const el of document.querySelectorAll('header')) {
+              if (el.closest('[data-dsh-followup-float], [data-dockkit-float]')) continue
+              if (observed.has(el)) continue
+              observer.observe(el)
+              observed.add(el)
+            }
+          } catch { /* ignore */ }
+        }
+
+        if (typeof ResizeObserver === 'function') {
+          try { observer = new ResizeObserver(schedule) } catch { observer = null }
+        }
+        const onResize = () => { bindHeaders(); schedule() }
         window.addEventListener('resize', onResize)
-        return () => window.removeEventListener('resize', onResize)
-      }, [])
+        bindHeaders()
+        settle()
+        if (typeof window.requestAnimationFrame === 'function') {
+          raf = window.requestAnimationFrame(() => {
+            raf = 0
+            bindHeaders()
+            settle()
+          })
+        }
+        // The DSH header can mount after the overlay; re-check once early layout settles.
+        timers.push(window.setTimeout(() => { bindHeaders(); schedule() }, 120))
+        timers.push(window.setTimeout(() => { bindHeaders(); schedule() }, 500))
+        return () => {
+          cancelled = true
+          window.removeEventListener('resize', onResize)
+          for (const timer of timers) window.clearTimeout(timer)
+          if (raf && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(raf)
+          if (observer) observer.disconnect()
+        }
+      }, [win.id, win.x, win.y, win.w, win.h])
 
       useEffect(() => () => { if (cleanupRef.current) cleanupRef.current() }, [])
 
@@ -1971,13 +2051,14 @@ window.__ModuleLoader__.load({
           const dy = ev.clientY - start.py
           const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
           const vh = (typeof window !== 'undefined' && window.innerHeight) || 800
+          const top = floatTopInset()
           let x = start.x
           let y = start.y
           let w = start.w
           let h = start.h
           if (mode === 'move') {
             x = clampNumber(start.x + dx, 0, Math.max(0, vw - w))
-            y = clampNumber(start.y + dy, 0, Math.max(0, vh - h))
+            y = clampNumber(start.y + dy, top, Math.max(top, vh - h))
           } else {
             if (mode.includes('e')) w = clampNumber(start.w + dx, FLOAT_MIN_W, Math.max(FLOAT_MIN_W, vw - start.x))
             if (mode.includes('s')) h = clampNumber(start.h + dy, FLOAT_MIN_H, Math.max(FLOAT_MIN_H, vh - start.y))
@@ -1988,7 +2069,7 @@ window.__ModuleLoader__.load({
             }
             if (mode.includes('n')) {
               const bottom = start.y + start.h
-              y = clampNumber(start.y + dy, Math.min(0, bottom - FLOAT_MIN_H), bottom - FLOAT_MIN_H)
+              y = clampNumber(start.y + dy, Math.min(top, bottom - FLOAT_MIN_H), bottom - FLOAT_MIN_H)
               h = bottom - y
             }
           }
@@ -2600,16 +2681,7 @@ window.__ModuleLoader__.load({
       let stopped = false
       let frame = 0
 
-      const topBound = () => {
-        try {
-          const root = document.documentElement
-          if (root && root.hasAttribute('data-windows-titlebar') && !root.hasAttribute('data-fullscreen')) {
-            const caption = Number.parseFloat(root.style.getPropertyValue('--dsh-windows-titlebar-height'))
-            return (Number.isFinite(caption) ? caption : 0) + 20
-          }
-        } catch { /* ignore */ }
-        return 0
-      }
+      const topBound = () => windowsTitlebarInset()
 
       const startResize = (event, mode, el) => {
         if (event.button !== 0 || typeof event.pointerId !== 'number') return
