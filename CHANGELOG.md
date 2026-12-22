@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.14] — 2026-12-22
+
+### Fixed
+
+- 修复追问浮窗拖到 DSH 上边栏后标题栏被遮挡、无法关闭或整体拖动的问题。浮窗现在只能停在窗口标题栏和 DSH 顶部导航栏下方；拖动标题栏、向上缩放或恢复已保存的越界位置时都会自动夹回顶栏下方并持久化。DSH 顶栏布局异步稳定或高度变化时，已打开的浮窗也会自动重新避让，不需要手动移回。
+
 ## [0.2.13] — 2026-12-21
 
 ### Fixed

@@ -1,6 +1,6 @@
 {
   "name": "dsh-followup",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "description": "DSH web plugin: select conversation text with the left mouse button to ask a follow-up beside 引用文本, or ask directly with optional images, in a right-sidebar panel or floating windows with the current session context — no new session; nested follow-ups, per-thread model and reasoning-effort pickers below the input.",
   "type": "module",
   "license": "MIT",
