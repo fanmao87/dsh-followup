@@ -18,7 +18,12 @@ export const inject = ['webServer', 'sessionQuery', 'llm', 'loader']
 
 const API_PREFIX = '/followup/api'
 const MAX_BODY_BYTES = 32 * 1024 * 1024
-const MAX_OUTPUT_TOKENS = 2048
+// Reasoning tokens and visible answer text share this allowance. 2048 was
+// enough for reasoning alone on a low-effort turn, leaving no room for text.
+// A larger cap costs nothing when the model stops naturally; it only prevents
+// reasoning from starving the answer.
+const MAX_OUTPUT_TOKENS = 16384
+const MIN_OUTPUT_TOKENS = 1024
 const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -377,12 +382,39 @@ function formatMessages(messages, labels) {
  * fits; the remaining token budget is shared: current thread history, nearest
  * ancestor threads, then the newest main-conversation segments.
  */
-function buildPrompt(data, system, contextWindow) {
+function outputTokenBudget(modelInfo, contextWindow) {
+  let budget = MAX_OUTPUT_TOKENS
+  const modelCap = modelInfo?.defaultMaxTokens
+  if (Number.isSafeInteger(modelCap) && modelCap > 0) budget = Math.min(budget, modelCap)
+  if (typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0) {
+    budget = Math.min(budget, Math.max(MIN_OUTPUT_TOKENS, Math.floor(contextWindow / 2)))
+  }
+  return Math.max(1, Math.trunc(budget))
+}
+
+function answerLimitMessage(locale, partial) {
+  if (locale === 'en') {
+    return partial
+      ? 'The answer reached the output limit and was cut off. Retry, or switch to a model with a larger output allowance.'
+      : 'The model used its entire output allowance for reasoning and produced no answer. Retry, or switch to a model with a larger output allowance.'
+  }
+  return partial
+    ? '回答达到输出上限，内容被截断了。可以点「重试」，或换一个输出上限更大的模型。'
+    : '模型把输出额度都用在了推理上，没有生成正文。可以点「重试」，或换一个输出上限更大的模型。'
+}
+
+function emptyAnswerMessage(locale) {
+  return locale === 'en'
+    ? 'The model returned no answer this time. Retry, or try another model.'
+    : '模型这次没有返回正文。可以点「重试」，或换一个模型。'
+}
+
+function buildPrompt(data, system, contextWindow, outputTokens = MAX_OUTPUT_TOKENS) {
   const labels = labelsOf(data.locale)
   const budgetTokens = Math.max(2048, Math.min(typeof contextWindow === 'number' ? contextWindow : 32000, 160000))
   const question = clipText(data.question, 4000)
   const quote = clipText(data.quote || '', 6000)
-  let remaining = budgetTokens - MAX_OUTPUT_TOKENS - estimateTokens(system) - estimateTokens(question) - estimateTokens(quote) - 600
+  let remaining = budgetTokens - outputTokens - estimateTokens(system) - estimateTokens(question) - estimateTokens(quote) - 600
   if (remaining < 600) remaining = 600
   const threadBudget = Math.floor(remaining * 0.55)
   let usedThread = 0
@@ -648,6 +680,7 @@ async function handleAsk(ctx, payload, req, res) {
     modelInfo = await ctx.llm.resolveModelInfo(model.provider, model.model)
   } catch { /* capability unknown → image input is refused below */ }
   const contextWindow = typeof modelInfo?.context?.contextWindow === 'number' ? modelInfo.context.contextWindow : null
+  const outputTokens = outputTokenBudget(modelInfo, contextWindow)
   const modelInputs = Array.isArray(modelInfo?.inputModalities) ? modelInfo.inputModalities : []
   if (wantsImages && !modelInputs.includes('image')) {
     throw new ApiError('image-model-unsupported', locale === 'en'
@@ -698,7 +731,7 @@ async function handleAsk(ctx, payload, req, res) {
     ancestorThreads,
     mainSegments,
     imageCount: currentImages.length,
-  }, system, contextWindow)
+  }, system, contextWindow, outputTokens)
   const prompt = built.prompt
   const imageBlocks = [...built.historyImages, ...currentImages]
 
@@ -725,13 +758,14 @@ async function handleAsk(ctx, payload, req, res) {
   if (currentImages.length > 0) send({ type: 'images', images: currentImages })
 
   let terminal = false
+  let hasVisibleText = false
   try {
     const chunks = ctx.llm.stream({
       provider: model.provider,
       model: model.model,
       messages: [userMessage(prompt, imageBlocks)],
       system,
-      maxTokens: MAX_OUTPUT_TOKENS,
+      maxTokens: outputTokens,
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       signal: controller.signal,
     })
@@ -739,6 +773,7 @@ async function handleAsk(ctx, payload, req, res) {
       if (controller.signal.aborted) break
       if (!chunk || typeof chunk !== 'object') continue
       if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
+        if (chunk.text.trim() !== '') hasVisibleText = true
         send({ type: 'delta', text: chunk.text })
       } else if (chunk.type === 'finish') {
         terminal = true
@@ -747,12 +782,19 @@ async function handleAsk(ctx, payload, req, res) {
           send({ type: 'error', message: failureMessage(chunk.reason?.failure, locale) })
         } else if (kind === 'aborted') {
           send({ type: 'aborted' })
+        } else if (kind === 'max-tokens') {
+          send({ type: 'error', code: 'output-limit', message: answerLimitMessage(locale, hasVisibleText) })
+        } else if (!hasVisibleText) {
+          send({ type: 'error', code: 'empty-answer', message: emptyAnswerMessage(locale) })
         } else {
           send({ type: 'done', reason: typeof kind === 'string' ? kind : 'stop' })
         }
       }
     }
-    if (!terminal && !controller.signal.aborted) send({ type: 'done', reason: 'stop' })
+    if (!terminal && !controller.signal.aborted) {
+      if (hasVisibleText) send({ type: 'done', reason: 'stop' })
+      else send({ type: 'error', code: 'empty-answer', message: emptyAnswerMessage(locale) })
+    }
   } catch (error) {
     if (!controller.signal.aborted) {
       send({ type: 'error', message: messageOf(error) })

@@ -97,6 +97,7 @@ window.__ModuleLoader__.load({
           stopped: '已停止',
           error: '出错了',
           emptyAnswer: '（没有文本输出）',
+          legacyEmpty: '这次没有返回正文。可能是推理耗尽了当时的输出额度，请点「重试」。',
           streamInterrupted: '连接中断，没有收到完整回答。',
           deleteTip: '删除该追问及其子追问',
           parent: '上级追问',
@@ -161,6 +162,7 @@ window.__ModuleLoader__.load({
           stopped: 'Stopped',
           error: 'Error',
           emptyAnswer: '(no text output)',
+          legacyEmpty: 'No answer was returned. The reasoning may have used the entire output allowance at the time; click Retry.',
           streamInterrupted: 'The connection ended before a complete answer arrived.',
           deleteTip: 'Delete this follow-up and its nested follow-ups',
           parent: 'Parent follow-up',
@@ -1003,7 +1005,9 @@ window.__ModuleLoader__.load({
       if (!thread || flights.has(threadId)) return false
       const messages = thread.messages.slice()
       const last = messages[messages.length - 1]
-      if (!last || last.role !== 'assistant' || (last.status !== 'error' && last.status !== 'stopped')) return false
+      if (!last || last.role !== 'assistant') return false
+      const emptyDone = last.status === 'done' && String(last.text || '').trim() === ''
+      if (last.status !== 'error' && last.status !== 'stopped' && !emptyDone) return false
       messages.pop()
       let userIndex = -1
       for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -1734,8 +1738,10 @@ window.__ModuleLoader__.load({
       const messageNodes = messages.map((message, index) => {
         const isAssistant = message.role === 'assistant'
         const isLast = index === messages.length - 1
-        const text = message.text || (message.status === 'streaming' ? '…' : TXT.emptyAnswer)
         const streaming = isAssistant && message.status === 'streaming'
+        const hasText = typeof message.text === 'string' && message.text.trim() !== ''
+        const emptyDone = isAssistant && message.status === 'done' && !hasText
+        const text = hasText ? message.text : (streaming ? '…' : '')
         const meta = isAssistant ? modelMetaOf(message.modelUsed, flatModels) : ''
         const statusLabel = streaming
           ? TXT.streaming
@@ -1766,9 +1772,9 @@ window.__ModuleLoader__.load({
             ? h('div', { style: S.meta },
                 meta,
                 statusLabel ? (meta ? ' · ' : '') + statusLabel : '',
-                (message.status === 'error' && isLast)
+                ((message.status === 'error' || emptyDone) && isLast)
                   ? h('div', null,
-                      h('div', { style: S.error }, message.error || TXT.error),
+                      h('div', { style: S.error }, message.error || (emptyDone ? TXT.legacyEmpty : TXT.error)),
                       h(Btn, { onClick: () => retryThread(sessionId, thread.id), style: { marginTop: 4, padding: '2px 8px', fontSize: 12 } }, TXT.retry))
                   : null,
                 (message.status === 'stopped' && isLast && message.text && message.text.trim() !== '')
