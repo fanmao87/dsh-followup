@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.15] — 2026-12-22
+
+### Fixed
+
+- 修复追问只显示「（没有文本输出）」的问题：推理强度等思考过程与正文共用输出额度，原先固定 2048 token 的上限可能在思考阶段就被耗尽，模型来不及生成正文；界面却把 `max-tokens` 当成正常结束。现在追问默认申请最高 16384 token，并按模型默认上限与上下文窗口自动收缩；若仍达到输出上限（包括已有部分正文）或没有返回正文，会明确提示原因并提供「重试」。旧版本留下的空白回答也会显示说明和「重试」按钮。
+
 ## [0.2.14] — 2026-12-22
 
 ### Fixed
