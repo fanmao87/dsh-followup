@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.16] — 2026-12-23
+
+### Added
+
+- 侧边栏「追问」面板与追问浮窗支持按住 `Ctrl`（macOS 也可用 `Cmd`）滚动鼠标滚轮缩放整个追问界面：按 10% 档位在 60%–150% 之间调整，向上滚放大、向下滚缩小；只缩放追问界面，不影响 DSH 页面本身。侧边栏与从右侧栏拖出的原生浮窗共用缩放比例，插件自带浮窗各自独立记忆；缩放比例保存在本机 `localStorage`，刷新后保留。
+
 ## [0.2.15] — 2026-12-22
 
 ### Fixed
