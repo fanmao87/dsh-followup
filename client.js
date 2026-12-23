@@ -43,6 +43,12 @@ window.__ModuleLoader__.load({
     // Portaled to document.body so floats sit above the whole DSH frame (sidebar, drawer,
     // native float layer). Keep this below the selection-toolbar z-index (2147483000).
     const FLOAT_Z_BASE = 1000000000
+    const ZOOM_STORAGE_KEY = 'dsh-followup.zoom.v1'
+    const ZOOM_MIN = 60
+    const ZOOM_MAX = 150
+    const ZOOM_DEFAULT = 100
+    const ZOOM_STEP = 10
+    const ZOOM_WHEEL_THRESHOLD = 40
 
     // ── Copy ────────────────────────────────────────────────────────────────
     const IS_ZH = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')
@@ -208,6 +214,10 @@ window.__ModuleLoader__.load({
       root: {
         display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, width: '100%',
         boxSizing: 'border-box', background: C.bg, color: C.text, fontSize: 13, lineHeight: 1.5, overflow: 'hidden',
+      },
+      zoomSurface: {
+        display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden',
+        boxSizing: 'border-box', flexShrink: 0, transformOrigin: 'top left',
       },
       header: {
         display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
@@ -1044,6 +1054,12 @@ window.__ModuleLoader__.load({
       if (installStorageSync.installed) return () => {}
       installStorageSync.installed = true
       const onStorage = (event) => {
+        if (event.key === ZOOM_STORAGE_KEY) {
+          zoomStore.values = loadZoomValues()
+          zoomStore.wheelAccumulator = { sidebar: 0, float: 0 }
+          emitZoom()
+          return
+        }
         if (event.key === FLOAT_STORAGE_KEY) {
           floatStore.windows = loadFloatWindows()
           floatStore.topZ = Math.max(1000, ...floatStore.windows.map(win => win.z || 0))
@@ -1146,6 +1162,115 @@ window.__ModuleLoader__.load({
         return off
       }, [])
       return windows
+    }
+
+    // ── Ctrl+wheel interface zoom (persisted separately for the panel and floats) ──
+    function sanitizeZoom(value) {
+      const numeric = Number(value)
+      if (!Number.isFinite(numeric)) return ZOOM_DEFAULT
+      const stepped = Math.round(numeric / ZOOM_STEP) * ZOOM_STEP
+      return clampNumber(stepped, ZOOM_MIN, ZOOM_MAX)
+    }
+
+    function loadZoomValues() {
+      const fallback = { sidebar: ZOOM_DEFAULT, float: ZOOM_DEFAULT }
+      try {
+        const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY)
+        if (!raw) return fallback
+        const parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object') return fallback
+        return {
+          sidebar: sanitizeZoom(parsed.sidebar),
+          float: sanitizeZoom(parsed.float),
+        }
+      } catch (error) {
+        console.warn('[dsh-followup] interface zoom could not be loaded:', error)
+        return fallback
+      }
+    }
+
+    const zoomStore = {
+      values: loadZoomValues(),
+      listeners: new Set(),
+      wheelAccumulator: { sidebar: 0, float: 0 },
+    }
+
+    function persistZoomValues() {
+      try {
+        window.localStorage.setItem(ZOOM_STORAGE_KEY, JSON.stringify({ version: 1, ...zoomStore.values }))
+      } catch (error) {
+        console.warn('[dsh-followup] interface zoom could not be saved:', error)
+      }
+    }
+
+    function emitZoom() {
+      for (const listener of Array.from(zoomStore.listeners)) {
+        try { listener() } catch (error) { console.warn('[dsh-followup] zoom listener failed:', error) }
+      }
+    }
+
+    function setZoomValue(scope, value) {
+      if (scope !== 'sidebar' && scope !== 'float') return
+      const next = sanitizeZoom(value)
+      if (zoomStore.values[scope] === next) return
+      zoomStore.values = { ...zoomStore.values, [scope]: next }
+      zoomStore.wheelAccumulator[scope] = 0
+      persistZoomValues()
+      emitZoom()
+    }
+
+    function useZoomValue(scope) {
+      const [value, setValue] = useState(() => zoomStore.values[scope] || ZOOM_DEFAULT)
+      useEffect(() => {
+        const sync = () => setValue(zoomStore.values[scope] || ZOOM_DEFAULT)
+        zoomStore.listeners.add(sync)
+        sync()
+        return () => { zoomStore.listeners.delete(sync) }
+      }, [scope])
+      return value
+    }
+
+    function handleZoomWheel(event, scope) {
+      if (!event || (!event.ctrlKey && !event.metaKey)) return false
+      if (typeof event.preventDefault === 'function') event.preventDefault()
+      if (scope !== 'sidebar' && scope !== 'float') return true
+      let delta = Number(event.deltaY) || 0
+      if (event.deltaMode === 1) delta *= 16
+      else if (event.deltaMode === 2) delta *= (window.innerHeight || 800)
+      if (delta === 0) return true
+      const accumulated = (zoomStore.wheelAccumulator[scope] || 0) + delta
+      if (accumulated >= ZOOM_WHEEL_THRESHOLD) {
+        zoomStore.wheelAccumulator[scope] = 0
+        setZoomValue(scope, zoomStore.values[scope] - ZOOM_STEP)
+      } else if (accumulated <= -ZOOM_WHEEL_THRESHOLD) {
+        zoomStore.wheelAccumulator[scope] = 0
+        setZoomValue(scope, zoomStore.values[scope] + ZOOM_STEP)
+      } else {
+        zoomStore.wheelAccumulator[scope] = accumulated
+      }
+      return true
+    }
+
+    function useZoomWheel(ref, scope, enabled) {
+      useEffect(() => {
+        const node = ref.current
+        if (!enabled || !node || typeof node.addEventListener !== 'function') return
+        const onWheel = (event) => { handleZoomWheel(event, scope) }
+        node.addEventListener('wheel', onWheel, { passive: false })
+        return () => {
+          try { node.removeEventListener('wheel', onWheel) } catch { /* ignore */ }
+        }
+      }, [scope, enabled])
+    }
+
+    function zoomSurfaceStyle(value) {
+      const scale = sanitizeZoom(value) / 100
+      return {
+        ...S.zoomSurface,
+        width: String(100 / scale) + '%',
+        height: String(100 / scale) + '%',
+        transform: 'scale(' + String(scale) + ')',
+      }
     }
 
     function nextFloatZ() {
@@ -1966,6 +2091,9 @@ window.__ModuleLoader__.load({
       const threads = useThreads(win.sessionId)
       const thread = threads.find(t => t.id === win.threadId) || null
       const cleanupRef = useRef(null)
+      const surfaceRef = useRef(null)
+      const zoomPercent = useZoomValue('float')
+      useZoomWheel(surfaceRef, 'float', !!thread)
 
       const [geometry, setGeometry] = useState(() => fitFloatGeometry(win.x, win.y, win.w, win.h))
 
@@ -2115,6 +2243,7 @@ window.__ModuleLoader__.load({
 
       return h('section', {
         'data-dsh-followup-float': win.id,
+        ref: surfaceRef,
         onPointerDownCapture: () => { focusFloat(win.id) },
         onFocusCapture: () => { focusFloat(win.id) },
         style: {
@@ -2125,38 +2254,40 @@ window.__ModuleLoader__.load({
           zIndex: FLOAT_Z_BASE + (win.z || 0), pointerEvents: 'auto', boxSizing: 'border-box',
         },
       },
-        h('header', {
-          style: {
-            display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px', flexShrink: 0,
-            borderBottom: '1px solid ' + C.border1, background: C.layer1, userSelect: 'none', cursor: 'move',
-          },
-          onPointerDown: (event) => { beginGesture(event, 'move') },
-        },
-          h('span', { style: { color: C.text2, fontSize: 13, lineHeight: 1, flexShrink: 0 } }, '⠿'),
-          h('div', {
+        h('div', { 'data-dsh-followup-zoom': 'float', style: zoomSurfaceStyle(zoomPercent) },
+          h('header', {
             style: {
-              flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600,
-              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px', flexShrink: 0,
+              borderBottom: '1px solid ' + C.border1, background: C.layer1, userSelect: 'none', cursor: 'move',
             },
-          }, threadLabel(thread)),
-          h(Btn, {
-            onClick: () => closeFloat(win.id),
-            title: TXT.close,
-            style: { padding: '1px 7px', fontSize: 11, cursor: 'pointer' },
-          }, '×'),
-        ),
-        h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
-          h(ThreadView, {
-            key: thread.id,
-            sessionId: win.sessionId,
-            thread,
-            threads,
-            catalog,
-            onNavigate: (threadId) => {
-              setFloatThread(win.id, threadId)
-              focusThreadComposer(threadId)
-            },
-          }),
+            onPointerDown: (event) => { beginGesture(event, 'move') },
+          },
+            h('span', { style: { color: C.text2, fontSize: 13, lineHeight: 1, flexShrink: 0 } }, '⠿'),
+            h('div', {
+              style: {
+                flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600,
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              },
+            }, threadLabel(thread)),
+            h(Btn, {
+              onClick: () => closeFloat(win.id),
+              title: TXT.close,
+              style: { padding: '1px 7px', fontSize: 11, cursor: 'pointer' },
+            }, '×'),
+          ),
+          h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
+            h(ThreadView, {
+              key: thread.id,
+              sessionId: win.sessionId,
+              thread,
+              threads,
+              catalog,
+              onNavigate: (threadId) => {
+                setFloatThread(win.id, threadId)
+                focusThreadComposer(threadId)
+              },
+            }),
+          ),
         ),
         ...handles.map(handle => h('div', {
           key: handle.mode,
@@ -2527,6 +2658,8 @@ window.__ModuleLoader__.load({
       const processedRef = useRef(new Set())
       const composerFocusRef = useRef(0)
       const rootRef = useRef(null)
+      const zoomPercent = useZoomValue('sidebar')
+      useZoomWheel(rootRef, 'sidebar', true)
 
       const active = useMemo(() => threads.find(t => t.id === activeId) || null, [threads, activeId])
 
@@ -2631,30 +2764,32 @@ window.__ModuleLoader__.load({
       ))
 
       return h('div', { ref: rootRef, style: S.root, 'data-dsh-followup': '', 'data-dsh-followup-session': String(sessionId || '') },
-        h('div', { style: S.header },
-          h('div', { style: S.title }, TXT.tabTitle),
-          h('div', { style: S.headerActions },
-            h(Btn, { onClick: startDirect, title: TXT.directAsk }, TXT.directAsk),
-            h(Btn, { onClick: () => setHistoryOpen(v => !v), title: TXT.history }, TXT.history + ' (' + String(threads.length) + ')'),
+        h('div', { 'data-dsh-followup-zoom': 'sidebar', style: zoomSurfaceStyle(zoomPercent) },
+          h('div', { style: S.header },
+            h('div', { style: S.title }, TXT.tabTitle),
+            h('div', { style: S.headerActions },
+              h(Btn, { onClick: startDirect, title: TXT.directAsk }, TXT.directAsk),
+              h(Btn, { onClick: () => setHistoryOpen(v => !v), title: TXT.history }, TXT.history + ' (' + String(threads.length) + ')'),
+            ),
           ),
+          historyOpen
+            ? h('div', { style: S.history },
+                historyRows.length > 0 ? historyRows : h('div', { style: S.hint }, TXT.emptyThreads))
+            : null,
+          !active
+            ? h('div', { style: S.welcome },
+                h('div', null, TXT.newHint),
+                h('div', { style: { marginTop: 8 } }, h(Btn, { primary: true, onClick: startDirect }, TXT.directAsk)),
+              )
+            : h(ThreadView, {
+                key: active.id,
+                sessionId,
+                thread: active,
+                threads,
+                catalog,
+                onNavigate: (threadId) => { setActiveId(threadId); setHistoryOpen(false) },
+              }),
         ),
-        historyOpen
-          ? h('div', { style: S.history },
-              historyRows.length > 0 ? historyRows : h('div', { style: S.hint }, TXT.emptyThreads))
-          : null,
-        !active
-          ? h('div', { style: S.welcome },
-              h('div', null, TXT.newHint),
-              h('div', { style: { marginTop: 8 } }, h(Btn, { primary: true, onClick: startDirect }, TXT.directAsk)),
-            )
-          : h(ThreadView, {
-              key: active.id,
-              sessionId,
-              thread: active,
-              threads,
-              catalog,
-              onNavigate: (threadId) => { setActiveId(threadId); setHistoryOpen(false) },
-            }),
       )
     }
 
