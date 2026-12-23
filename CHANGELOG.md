@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.17] — 2026-12-23
+
+### Changed
+
+- 追问线程顶部的引用卡片改为默认折叠：只显示「引用」和一行文本预览，长公式或大段文字不再占用大量高度；点右侧的小按钮「展开」可查看完整引用，点同一位置的「收起」恢复折叠。展开/收起按钮始终固定在右侧，可以连续来回点击；不同线程互相独立，切换线程时默认折叠。
+
 ## [0.2.16] — 2026-12-23
 
 ### Added
