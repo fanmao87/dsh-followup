@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.18] — 2026-12-23
+
+### Changed
+
+- 放宽追问浮窗的可活动范围：现在四个方向都能到达 DSH 窗口的最外围，包括最上端的标题栏/菜单区域，以及最下端、最左和最右边缘，不再为顶栏预留空白。浮窗移动到标题栏上方时仍可按住标题栏拖动；位置和尺寸限制同步改为整个视口，旧的越界位置会自动校正。
+- Windows 的最小化/最大化/关闭按钮由 Electron 原生窗口控件覆盖层绘制，始终显示在网页内容上方，纯插件无法盖住或隐藏这些系统按钮。当浮窗与右上角按钮区域重叠时，浮窗标题栏会自动在右侧留出空间，使标题和浮窗自己的「×」关闭按钮保持可见、可点击，避免与系统按钮冲突。
+
 ## [0.2.17] — 2026-12-23
 
 ### Changed
