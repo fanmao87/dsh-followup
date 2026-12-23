@@ -84,6 +84,10 @@ window.__ModuleLoader__.load({
           imageLoading: '图片加载中…',
           removeImage: '移除图片',
           quote: '引用',
+          expandQuote: '展开',
+          collapseQuote: '收起',
+          quoteExpandTitle: '展开引用内容',
+          quoteCollapseTitle: '收起引用内容',
           you: '你',
           assistant: '助手',
           model: '模型',
@@ -149,6 +153,10 @@ window.__ModuleLoader__.load({
           imageLoading: 'Loading image…',
           removeImage: 'Remove image',
           quote: 'Quote',
+          expandQuote: 'Show',
+          collapseQuote: 'Hide',
+          quoteExpandTitle: 'Show quoted text',
+          quoteCollapseTitle: 'Hide quoted text',
           you: 'You',
           assistant: 'Assistant',
           model: 'Model',
@@ -232,9 +240,15 @@ window.__ModuleLoader__.load({
       historyRow: { display: 'flex', alignItems: 'center', gap: 4, padding: '1px 0' },
       threadWrap: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 },
       threadHead: { flexShrink: 0, padding: '8px 10px 0' },
-      quote: { borderLeft: '3px solid ' + C.primary, background: C.layer1, padding: '6px 8px', borderRadius: 4, marginBottom: 6 },
-      quoteLabel: { fontSize: 11, color: C.text2, marginBottom: 2 },
-      quoteText: { fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 96, overflowY: 'auto', color: C.text },
+      quote: { borderLeft: '3px solid ' + C.primary, background: C.layer1, padding: '4px 8px', borderRadius: 4, marginBottom: 6 },
+      quoteHead: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
+      quoteLabel: { fontSize: 11, color: C.text2, flexShrink: 0 },
+      quoteSummary: {
+        flex: '1 1 60px', minWidth: 0, fontSize: 11, color: C.text2,
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      },
+      quoteToggle: { flexShrink: 0, marginLeft: 'auto', padding: '1px 6px', fontSize: 11, lineHeight: 1.35, borderRadius: 4 },
+      quoteText: { fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 96, overflowY: 'auto', color: C.text, marginTop: 4 },
       modelRow: { display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', flexShrink: 0, flexWrap: 'wrap' },
       select: {
         font: 'inherit', fontSize: 12, padding: '3px 6px', borderRadius: 6, border: '1px solid ' + C.border2,
@@ -1558,6 +1572,7 @@ window.__ModuleLoader__.load({
       const fileInputRef = useRef(null)
       const [menu, setMenu] = useState(null)
       const [notice, setNotice] = useState('')
+      const [quoteExpanded, setQuoteExpanded] = useState(false)
       const messagesRef = useRef(null)
       const composerRef = useRef(null)
       const menuRef = useRef(null)
@@ -1593,6 +1608,11 @@ window.__ModuleLoader__.load({
           }
         }
       }, [])
+
+      // Each thread starts with its quoted passage folded into one compact row.
+      useEffect(() => {
+        setQuoteExpanded(false)
+      }, [thread.id])
 
       // Streaming keeps the newest user question at the top of the transcript
       // when the answer grows past the viewport; the view never follows the
@@ -1990,9 +2010,21 @@ window.__ModuleLoader__.load({
                 h(Btn, { onClick: () => { if (typeof onNavigate === 'function') onNavigate(parentThread.id); setMenu(null) } }, '↑ ' + TXT.parent))
             : null,
           thread.quote
-            ? h('div', { style: S.quote },
-                h('div', { style: S.quoteLabel }, TXT.quote),
-                h('div', { style: S.quoteText }, thread.quote),
+            ? h('div', { style: S.quote, 'data-dsh-followup-quote': quoteExpanded ? 'open' : 'closed' },
+                h('div', { style: S.quoteHead },
+                  h('span', { style: S.quoteLabel }, TXT.quote),
+                  !quoteExpanded
+                    ? h('span', { style: S.quoteSummary }, clipText(String(thread.quote).replace(/\s+/g, ' ').trim(), 120))
+                    : null,
+                  h(Btn, {
+                    onClick: () => setQuoteExpanded(prev => !prev),
+                    title: quoteExpanded ? TXT.quoteCollapseTitle : TXT.quoteExpandTitle,
+                    'aria-expanded': quoteExpanded,
+                    'data-dsh-followup-quote-toggle': '',
+                    style: S.quoteToggle,
+                  }, quoteExpanded ? TXT.collapseQuote : TXT.expandQuote),
+                ),
+                quoteExpanded ? h('div', { style: S.quoteText }, thread.quote) : null,
               )
             : h('div', { style: { fontSize: 11, color: C.text2 } }, TXT.direct),
         ),
