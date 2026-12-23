@@ -1329,35 +1329,45 @@ window.__ModuleLoader__.load({
       return 0
     }
 
-    // Custom floating windows must stay below both the desktop caption and the DSH
-    // top bar. The top bar owns dragging/chrome, so a follow-up window overlapping
-    // it loses its move and close hit targets. Leave an 8px gap below that header.
-    function floatTopInset() {
-      let inset = windowsTitlebarInset()
-      try {
-        const headers = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('header') : []
-        for (const el of headers) {
-          if (!el || typeof el.closest !== 'function') continue
-          if (el.closest('[data-dsh-followup-float], [data-dockkit-float]')) continue
-          const rect = el.getBoundingClientRect()
-          if (rect.width < 120 || rect.height <= 0 || rect.top < 0 || rect.top > 160 || rect.bottom > 240) continue
-          inset = Math.max(inset, rect.bottom + 8)
-        }
-      } catch { /* ignore */ }
-      return inset
-    }
-
     function fitFloatGeometry(x, y, w, h) {
       const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
       const vh = (typeof window !== 'undefined' && window.innerHeight) || 800
-      const top = floatTopInset()
       const width = Math.min(Math.max(FLOAT_MIN_W, w), Math.max(FLOAT_MIN_W, vw))
-      const height = Math.min(Math.max(FLOAT_MIN_H, h), Math.max(FLOAT_MIN_H, vh - top))
+      const height = Math.min(Math.max(FLOAT_MIN_H, h), Math.max(FLOAT_MIN_H, vh))
       return {
         x: clampNumber(x, 0, Math.max(0, vw - width)),
-        y: clampNumber(y, top, Math.max(top, vh - height)),
+        y: clampNumber(y, 0, Math.max(0, vh - height)),
         w: width,
         h: height,
+      }
+    }
+
+    // On Windows the native caption buttons (minimize / maximize / close) are an
+    // Electron Window Controls Overlay drawn above web content. The float can sit
+    // underneath that strip and be dragged from its left portion, but its own
+    // header content must stay clear so its close button remains visible/clickable.
+    function floatHeaderPadding(geometry) {
+      const base = 8
+      try {
+        const overlay = typeof navigator !== 'undefined' ? navigator.windowControlsOverlay : null
+        const vw = (typeof window !== 'undefined' && window.innerWidth) || 0
+        if (!overlay || overlay.visible !== true || typeof overlay.getTitlebarAreaRect !== 'function') {
+          return { left: base, right: base }
+        }
+        const rect = overlay.getTitlebarAreaRect()
+        if (!rect || !(rect.height > 0) || !(rect.width > 0) || !vw) return { left: base, right: base }
+        const top = rect.y ?? rect.top ?? 0
+        const bottom = top + rect.height
+        if (geometry.y >= bottom || geometry.y + 44 <= top) return { left: base, right: base }
+        const areaLeft = rect.x ?? rect.left ?? 0
+        const areaRight = areaLeft + rect.width
+        const floatRight = geometry.x + geometry.w
+        return {
+          left: Math.max(base, areaLeft - geometry.x + base),
+          right: Math.max(base, floatRight > areaRight ? floatRight - areaRight + base : base),
+        }
+      } catch {
+        return { left: base, right: base }
       }
     }
 
@@ -1368,14 +1378,13 @@ window.__ModuleLoader__.load({
         focusFloat(existing.id)
         return existing
       }
-      const vw = Math.max(480, (typeof window !== 'undefined' && window.innerWidth) || 1280)
-      const vh = Math.max(360, (typeof window !== 'undefined' && window.innerHeight) || 800)
+      const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
+      const vh = (typeof window !== 'undefined' && window.innerHeight) || 800
       const w = Math.min(FLOAT_DEFAULT_W, Math.max(FLOAT_MIN_W, vw - 40))
       const h = Math.min(FLOAT_DEFAULT_H, Math.max(FLOAT_MIN_H, vh - 80))
       const step = (floatStore.windows.length % 6) * 24
-      const x = clampNumber(90 + step, 8, vw - w - 8)
-      const minY = floatTopInset() + 8
-      const y = clampNumber(70 + step, minY, Math.max(minY, vh - h - 8))
+      const x = clampNumber(90 + step, 0, Math.max(0, vw - w))
+      const y = clampNumber(70 + step, 0, Math.max(0, vh - h))
       const win = { id: uid(), sessionId, threadId, x, y, w, h, z: nextFloatZ() }
       mutateFloats(prev => [...prev, win])
       return win
@@ -2136,9 +2145,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         let cancelled = false
         let raf = 0
-        let observer = null
         const timers = []
-        const observed = new Set()
 
         const settle = () => {
           if (cancelled || cleanupRef.current) return
@@ -2156,46 +2163,26 @@ window.__ModuleLoader__.load({
           if (typeof window.requestAnimationFrame !== 'function') { settle(); return }
           raf = window.requestAnimationFrame(() => {
             raf = 0
-            bindHeaders()
             settle()
           })
         }
 
-        const bindHeaders = () => {
-          if (!observer) return
-          try {
-            for (const el of document.querySelectorAll('header')) {
-              if (el.closest('[data-dsh-followup-float], [data-dockkit-float]')) continue
-              if (observed.has(el)) continue
-              observer.observe(el)
-              observed.add(el)
-            }
-          } catch { /* ignore */ }
-        }
-
-        if (typeof ResizeObserver === 'function') {
-          try { observer = new ResizeObserver(schedule) } catch { observer = null }
-        }
-        const onResize = () => { bindHeaders(); schedule() }
-        window.addEventListener('resize', onResize)
-        bindHeaders()
+        window.addEventListener('resize', schedule)
         settle()
         if (typeof window.requestAnimationFrame === 'function') {
           raf = window.requestAnimationFrame(() => {
             raf = 0
-            bindHeaders()
             settle()
           })
         }
-        // The DSH header can mount after the overlay; re-check once early layout settles.
-        timers.push(window.setTimeout(() => { bindHeaders(); schedule() }, 120))
-        timers.push(window.setTimeout(() => { bindHeaders(); schedule() }, 500))
+        // Re-check once the first layout pass settles after a page or session switch.
+        timers.push(window.setTimeout(settle, 120))
+        timers.push(window.setTimeout(settle, 500))
         return () => {
           cancelled = true
-          window.removeEventListener('resize', onResize)
+          window.removeEventListener('resize', schedule)
           for (const timer of timers) window.clearTimeout(timer)
           if (raf && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(raf)
-          if (observer) observer.disconnect()
         }
       }, [win.id, win.x, win.y, win.w, win.h])
 
@@ -2217,14 +2204,13 @@ window.__ModuleLoader__.load({
           const dy = ev.clientY - start.py
           const vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
           const vh = (typeof window !== 'undefined' && window.innerHeight) || 800
-          const top = floatTopInset()
           let x = start.x
           let y = start.y
           let w = start.w
           let h = start.h
           if (mode === 'move') {
             x = clampNumber(start.x + dx, 0, Math.max(0, vw - w))
-            y = clampNumber(start.y + dy, top, Math.max(top, vh - h))
+            y = clampNumber(start.y + dy, 0, Math.max(0, vh - h))
           } else {
             if (mode.includes('e')) w = clampNumber(start.w + dx, FLOAT_MIN_W, Math.max(FLOAT_MIN_W, vw - start.x))
             if (mode.includes('s')) h = clampNumber(start.h + dy, FLOAT_MIN_H, Math.max(FLOAT_MIN_H, vh - start.y))
@@ -2235,7 +2221,7 @@ window.__ModuleLoader__.load({
             }
             if (mode.includes('n')) {
               const bottom = start.y + start.h
-              y = clampNumber(start.y + dy, Math.min(top, bottom - FLOAT_MIN_H), bottom - FLOAT_MIN_H)
+              y = clampNumber(start.y + dy, Math.min(0, bottom - FLOAT_MIN_H), bottom - FLOAT_MIN_H)
               h = bottom - y
             }
           }
@@ -2262,6 +2248,7 @@ window.__ModuleLoader__.load({
 
       if (!thread) return null
 
+      const headerPadding = floatHeaderPadding(geometry)
       const handles = [
         { mode: 'n', style: { top: 0, left: 12, right: 12, height: 6, cursor: 'ns-resize' } },
         { mode: 's', style: { bottom: 0, left: 12, right: 12, height: 6, cursor: 'ns-resize' } },
@@ -2284,12 +2271,17 @@ window.__ModuleLoader__.load({
           background: C.bg, color: C.text, border: '1px solid ' + C.border2, borderRadius: 10,
           boxShadow: '0 12px 40px rgba(0,0,0,0.32)', overflow: 'hidden',
           zIndex: FLOAT_Z_BASE + (win.z || 0), pointerEvents: 'auto', boxSizing: 'border-box',
+          // The desktop title bar/window-drag region can extend over the top of the
+          // web content. Mark the float as interactive chrome so it keeps receiving
+          // pointer events even when it sits over the DSH caption/menu area.
+          WebkitAppRegion: 'no-drag', appRegion: 'no-drag',
         },
       },
         h('div', { 'data-dsh-followup-zoom': 'float', style: zoomSurfaceStyle(zoomPercent) },
           h('header', {
             style: {
-              display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px', flexShrink: 0,
+              display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px',
+              paddingLeft: headerPadding.left, paddingRight: headerPadding.right, flexShrink: 0,
               borderBottom: '1px solid ' + C.border1, background: C.layer1, userSelect: 'none', cursor: 'move',
             },
             onPointerDown: (event) => { beginGesture(event, 'move') },
