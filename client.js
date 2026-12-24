@@ -2497,11 +2497,67 @@ window.__ModuleLoader__.load({
       return content
     }
 
-    // ── Main-chat left-selection entry (shell.overlay) ──────────────────────
-    // Sits right next to the native 「引用文本」 pill: visible only while the
-    // native text-interaction surface is showing for a valid chat selection.
+    // A sidebar file preview renders Markdown, highlighted code, plain text and
+    // PDF text directly in the page. Selections there have no conversation
+    // marker or native quote surface, so accept only DOM selections inside the
+    // rendered document body of a text preview (never its toolbar/navigator).
+    function sidebarPreviewSelection(selection, sessionId, text) {
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null
+      if (typeof sessionId !== 'string' || sessionId === '') return null
+      if (!text || !text.trim()) return null
+      const anchorEl = nodeElement(selection.anchorNode)
+      const focusEl = nodeElement(selection.focusNode)
+      if (!anchorEl || !focusEl || typeof anchorEl.closest !== 'function') return null
+      if (anchorEl.closest('[data-dsh-followup], [data-dsh-followup-float]')) return null
+      const preview = anchorEl.closest('[data-document-preview]')
+      if (!preview || typeof preview.contains !== 'function' || !preview.contains(focusEl)) return null
+      const body = preview.querySelector('[data-textpreview-body]')
+      if (!body || !body.contains(anchorEl) || !body.contains(focusEl)) return null
+      if (anchorEl.closest('button, input, textarea, select, [role="button"], [contenteditable="true"]')) return null
+      let range = null
+      let rects = []
+      try {
+        range = selection.getRangeAt(0)
+        rects = Array.from(range.getClientRects()).filter(r => r && r.width > 0 && r.height > 0)
+        if (rects.length === 0) {
+          const only = range.getBoundingClientRect()
+          if (only && only.width > 0 && only.height > 0) rects = [only]
+        }
+      } catch {
+        return null
+      }
+      if (rects.length === 0) return null
+      let left = Infinity
+      let top = Infinity
+      let right = -Infinity
+      let bottom = -Infinity
+      for (const rect of rects) {
+        if (rect.left < left) left = rect.left
+        if (rect.top < top) top = rect.top
+        if (rect.right > right) right = rect.right
+        if (rect.bottom > bottom) bottom = rect.bottom
+      }
+      if (!(right > left && bottom > top)) return null
+      return {
+        sessionId,
+        rect: {
+          left: Math.round(left),
+          top: Math.round(top),
+          right: Math.round(right),
+          bottom: Math.round(bottom),
+          width: Math.round(right - left),
+          height: Math.round(bottom - top),
+        },
+      }
+    }
+
+    // ── Selection entry in the main chat and sidebar text previews ──────────
+    // In chat it sits right next to the native 「引用文本」 pill and is visible
+    // only while the native text-interaction surface is showing for a valid
+    // chat selection. In a sidebar file preview it floats below/above the
+    // selected text instead.
     function ChatSelectionBar(props) {
-      const { opener } = props
+      const { opener, sessionApi } = props
       const [bar, setBar] = useState(null)
       const barRef = useRef(null)
       const lastKeyRef = useRef('')
@@ -2531,25 +2587,47 @@ window.__ModuleLoader__.load({
             if (!anchorEl || !focusEl) { clear(); return }
             if (typeof anchorEl.closest === 'function' && anchorEl.closest('[data-dsh-followup], [data-dsh-followup-float]')) { clear(); return }
             const conv = typeof anchorEl.closest === 'function' ? anchorEl.closest('[data-conversation-session]') : null
-            if (!conv || !conv.contains(focusEl)) { clear(); return }
-            const sessionId = conv.getAttribute('data-conversation-session')
-            if (!sessionId) { clear(); return }
-            const surface = Array.from(conv.querySelectorAll('[data-text-interaction-surface]')).find((el) => {
-              if (el.style.visibility === 'hidden' || el.style.visibility === 'collapse') return false
-              const r = el.getBoundingClientRect()
-              return r.width > 0 && r.height > 0
-            })
-            if (!surface) { clear(); return }
-            const rect = surface.getBoundingClientRect()
-            const key = sessionId + '\n' + text + '\n' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height)
+            if (conv && conv.contains(focusEl)) {
+              const sessionId = conv.getAttribute('data-conversation-session')
+              if (!sessionId) { clear(); return }
+              const surface = Array.from(conv.querySelectorAll('[data-text-interaction-surface]')).find((el) => {
+                if (el.style.visibility === 'hidden' || el.style.visibility === 'collapse') return false
+                const r = el.getBoundingClientRect()
+                return r.width > 0 && r.height > 0
+              })
+              if (!surface) { clear(); return }
+              const rect = surface.getBoundingClientRect()
+              const key = sessionId + '\n' + text + '\n' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height)
+              if (key === lastKeyRef.current) return
+              lastKeyRef.current = key
+              setBar({
+                key,
+                anchorLeft: Math.round(rect.left),
+                left: Math.round(rect.right + 6),
+                top: Math.round(rect.top + rect.height / 2),
+                sessionId,
+                text: clipText(text, MAX_QUOTE_CHARS),
+              })
+              return
+            }
+            let currentSessionId = ''
+            try {
+              currentSessionId = sessionApi && typeof sessionApi.read === 'function' ? sessionApi.read() : ''
+            } catch { currentSessionId = '' }
+            const preview = sidebarPreviewSelection(selection, currentSessionId, text)
+            if (!preview) { clear(); return }
+            const rect = preview.rect
+            const key = 'preview\n' + preview.sessionId + '\n' + text + '\n' + rect.left + ',' + rect.top + ',' + rect.right + ',' + rect.bottom
             if (key === lastKeyRef.current) return
             lastKeyRef.current = key
             setBar({
               key,
-              anchorLeft: Math.round(rect.left),
+              mode: 'preview',
+              fileRect: rect,
+              anchorLeft: rect.left,
               left: Math.round(rect.right + 6),
-              top: Math.round(rect.top + rect.height / 2),
-              sessionId,
+              top: Math.round(rect.bottom + 18),
+              sessionId: preview.sessionId,
               text: clipText(text, MAX_QUOTE_CHARS),
             })
           } catch { /* ignore */ }
@@ -2599,12 +2677,23 @@ window.__ModuleLoader__.load({
 
       useLayoutEffect(() => {
         if (!bar || !barRef.current) return
-        const width = barRef.current.getBoundingClientRect().width
+        const measured = barRef.current.getBoundingClientRect()
+        const width = measured.width
         const vw = window.innerWidth || 1280
         let left = bar.left
-        if (left + width > vw - 8) left = Math.max(8, bar.anchorLeft - width - 6)
-        if (left !== bar.left) {
-          setBar(prev => (prev && prev.left !== left ? { ...prev, left } : prev))
+        let top = bar.top
+        if (bar.mode === 'preview' && bar.fileRect) {
+          const height = measured.height
+          const vh = window.innerHeight || 800
+          if (left + width > vw - 8) left = bar.fileRect.right - width
+          left = Math.min(Math.max(8, left), Math.max(8, vw - width - 8))
+          if (top + height / 2 > vh - 8) top = Math.round(bar.fileRect.top - 8 - height / 2)
+          top = Math.max(Math.round(8 + height / 2), top)
+        } else if (left + width > vw - 8) {
+          left = Math.max(8, bar.anchorLeft - width - 6)
+        }
+        if (left !== bar.left || top !== bar.top) {
+          setBar(prev => (prev && prev.key === bar.key && (prev.left !== left || prev.top !== top) ? { ...prev, left, top } : prev))
         }
       }, [bar])
 
@@ -3273,7 +3362,7 @@ window.__ModuleLoader__.load({
         c.effect(() => slots.inject('shell.overlay', () => slots.register({
           name: 'shell.overlay',
           id: SELECTION_OVERLAY_ID,
-        }, (props) => h(ChatSelectionBar, { ...props, opener }))), 'dsh-followup: chat selection entry')
+        }, (props) => h(ChatSelectionBar, { ...props, opener, sessionApi: floatSession }))), 'dsh-followup: chat selection entry')
 
         // Floating follow-up windows live on the frame-wide overlay layer.
         c.effect(() => slots.inject('shell.overlay', () => slots.register({
