@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.19] — 2026-12-24
+
+### Added
+
+- 支持在侧边栏打开的文件预览里选中文字后追问：Markdown、代码和纯文本预览中拖选一段文字并松开后，选区附近会出现「侧边栏追问」「浮窗追问」两个按钮，和主聊天一样可选择在右侧栏面板或浮窗中打开，并带上当前会话的上下文。只接受同一文件预览正文内的选区，不会对预览标题栏、按钮、输入框或插件自身界面误触发；聊天与追问回答里的选区交互保持不变。
+
 ## [0.2.18] — 2026-12-23
 
 ### Changed
