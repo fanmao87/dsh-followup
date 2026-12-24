@@ -2501,6 +2501,20 @@ window.__ModuleLoader__.load({
     // PDF text directly in the page. Selections there have no conversation
     // marker or native quote surface, so accept only DOM selections inside the
     // rendered document body of a text preview (never its toolbar/navigator).
+    // Two viewers are supported: DSH's built-in document preview and the
+    // dsh-better-sidebar「文件」panel (including its Markdown preview and the
+    // CodeMirror editor used for code/text files).
+    function sidebarPreviewSurface(anchorEl, focusEl) {
+      const preview = anchorEl.closest('[data-document-preview]')
+      if (preview && typeof preview.contains === 'function' && preview.contains(focusEl)) {
+        const body = preview.querySelector('[data-textpreview-body]')
+        if (body && body.contains(anchorEl) && body.contains(focusEl)) return 'document'
+      }
+      const editor = anchorEl.closest('[data-sidebar-surface="editor"]')
+      if (editor && typeof editor.contains === 'function' && editor.contains(focusEl)) return 'better-sidebar'
+      return null
+    }
+
     function sidebarPreviewSelection(selection, sessionId, text) {
       if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null
       if (typeof sessionId !== 'string' || sessionId === '') return null
@@ -2509,11 +2523,14 @@ window.__ModuleLoader__.load({
       const focusEl = nodeElement(selection.focusNode)
       if (!anchorEl || !focusEl || typeof anchorEl.closest !== 'function') return null
       if (anchorEl.closest('[data-dsh-followup], [data-dsh-followup-float]')) return null
-      const preview = anchorEl.closest('[data-document-preview]')
-      if (!preview || typeof preview.contains !== 'function' || !preview.contains(focusEl)) return null
-      const body = preview.querySelector('[data-textpreview-body]')
-      if (!body || !body.contains(anchorEl) || !body.contains(focusEl)) return null
-      if (anchorEl.closest('button, input, textarea, select, [role="button"], [contenteditable="true"]')) return null
+      const surface = sidebarPreviewSurface(anchorEl, focusEl)
+      if (!surface) return null
+      if (anchorEl.closest('button, input, textarea, select, [role="button"]')) return null
+      // A Markdown preview is ordinary rendered text. In the better-sidebar
+      // viewer, selections inside the CodeMirror content are accepted too;
+      // other editable fields (for example a search box) are not.
+      const editable = anchorEl.closest('[contenteditable="true"]')
+      if (editable && (surface !== 'better-sidebar' || !editable.closest('.cm-editor'))) return null
       let range = null
       let rects = []
       try {
