@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.20] — 2026-12-24
+
+### Fixed
+
+- 修复在 `dsh-better-sidebar` 的「文件」面板里选中文字后不出现追问按钮的问题：现在 Markdown 预览里的选区会正常弹出「侧边栏追问」「浮窗追问」；同一文件面板中由 CodeMirror 呈现的文本（代码、纯文本、Markdown 编辑模式等）也可以选中追问。继续兼容 DSH 自带的文档预览，并排除标题栏、按钮、输入框等非正文区域。
+
 ## [0.2.19] — 2026-12-24
 
 ### Added
