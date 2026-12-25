@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.22] — 2026-12-25
+
+### Fixed
+
+- 修复从右侧栏拖出的浮动文件预览中，选中文字后「侧边栏追问」「浮窗追问」按钮被浮窗盖住的问题：选区工具条改为通过 portal 挂到页面顶层，现在稳定显示在浮动文件预览之上，不再藏在浮窗下面，也不会只剩边缘露出。
+
 ## [0.2.21] — 2026-12-25
 
 ### Added
