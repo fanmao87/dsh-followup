@@ -73,6 +73,7 @@ window.__ModuleLoader__.load({
           addImage: '图片',
           imageAlt: '图片',
           imageOnlyQuestion: '请描述并解释这张图片。',
+          explainSelectionQuestion: '请解释这段文字。',
           imageTooMany: '图片数量超过限制。',
           imageTypeUnsupported: '不支持这种图片格式（支持 PNG / JPEG / WebP / GIF）。',
           imageTooLarge: '图片太大，超过当前 DSH 的大小限制。',
@@ -103,6 +104,7 @@ window.__ModuleLoader__.load({
           dragGhostBadge: '浮窗',
           dragHint: '拖动到空白处可创建浮窗',
           inputPlaceholder: '继续追问…（Enter 发送，Shift+Enter 换行）',
+          quotedPlaceholder: '输入追问；留空按 Enter 解释选中文字（Shift+Enter 换行）',
           streaming: '生成中…',
           stopped: '已停止',
           error: '出错了',
@@ -142,6 +144,7 @@ window.__ModuleLoader__.load({
           addImage: 'Image',
           imageAlt: 'Image',
           imageOnlyQuestion: 'Please describe and explain this image.',
+          explainSelectionQuestion: 'Please explain this text.',
           imageTooMany: 'Too many images for one message.',
           imageTypeUnsupported: 'This image type is not supported (PNG / JPEG / WebP / GIF).',
           imageTooLarge: 'This image is larger than the current DSH limit.',
@@ -172,6 +175,7 @@ window.__ModuleLoader__.load({
           dragGhostBadge: 'Float',
           dragHint: 'Drag to an empty area to create a floating window',
           inputPlaceholder: 'Ask a follow-up… (Enter to send, Shift+Enter for a newline)',
+          quotedPlaceholder: 'Ask a follow-up, or press Enter to explain the selected text (Shift+Enter for a newline)',
           streaming: 'Generating…',
           stopped: 'Stopped',
           error: 'Error',
@@ -858,6 +862,17 @@ window.__ModuleLoader__.load({
       for (const id of ids) abortThreadFlight(id)
       mutateThreads(sessionId, prev => prev.filter(t => !ids.has(t.id)))
       return ids
+    }
+
+    // Pressing Enter in a quoted follow-up with an empty composer asks for an
+    // explanation of the quoted text. A pending image keeps the existing
+    // image-only default; a direct question with no quote still needs text.
+    function pickSubmitQuestion(thread, composerText, pendingImages) {
+      const text = String(composerText == null ? '' : composerText).trim()
+      if (text) return text
+      if (Array.isArray(pendingImages) && pendingImages.length > 0) return ''
+      if (thread && typeof thread.quote === 'string' && thread.quote.trim()) return TXT.explainSelectionQuestion
+      return ''
     }
 
     function sendQuestion(sessionId, threadId, rawQuestion, options) {
@@ -1801,8 +1816,8 @@ window.__ModuleLoader__.load({
       }
 
       function submit() {
-        const text = composer.trim()
         const pending = pendingImages
+        const text = pickSubmitQuestion(thread, composer, pending)
         if (!text && pending.length === 0) return
         if (isThreadStreaming(thread.id)) { showNotice(TXT.busy); return }
         const selectedModel = thread.model && thread.model.provider && thread.model.model
@@ -2088,7 +2103,7 @@ window.__ModuleLoader__.load({
             ref: composerRef,
             value: composer,
             rows: 2,
-            placeholder: TXT.inputPlaceholder,
+            placeholder: thread.quote && thread.quote.trim() ? TXT.quotedPlaceholder : TXT.inputPlaceholder,
             onChange: (event) => setComposer(event.target.value),
             onKeyDown: onComposerKey,
             onPaste: onComposerPaste,
