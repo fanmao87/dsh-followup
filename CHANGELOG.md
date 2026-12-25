@@ -2,6 +2,12 @@
 
 All notable changes to `dsh-followup` are recorded here. Each change is also a separate git commit with a descriptive message (`git log`).
 
+## [0.2.21] — 2026-12-25
+
+### Added
+
+- 带引用文字的追问线程支持空输入按 `Enter`（或点「发送」）直接请求解释选中内容：输入框为空或只有空白时自动发送「请解释这段文字。」；输入框提示会说明这一行为。自己输入的追问、没有引用文字的直接提问以及只发送图片时的原有用词保持不变。
+
 ## [0.2.20] — 2026-12-24
 
 ### Fixed
