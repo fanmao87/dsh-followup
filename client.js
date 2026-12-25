@@ -2762,7 +2762,10 @@ window.__ModuleLoader__.load({
         boxShadow: '0 2px 8px rgba(0,0,0,0.18)', pointerEvents: 'auto',
       }
 
-      return h('div', {
+      // The overlay slot lives in a low stacking context below dockkit's
+      // floating panes. Portal the bar to <body> so it stays above a file
+      // preview dragged out of the sidebar, not hidden underneath it.
+      const node = h('div', {
         ref: barRef,
         onPointerDown: (event) => { event.preventDefault() },
         style: {
@@ -2785,6 +2788,8 @@ window.__ModuleLoader__.load({
           style: pillStyle,
         }, TXT.askFloat),
       )
+      if (createPortal && typeof document !== 'undefined' && document.body) return createPortal(node, document.body)
+      return node
     }
 
     // ── The right-sidebar panel ─────────────────────────────────────────────
